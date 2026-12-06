@@ -104,7 +104,8 @@ describe("POST /auth/login", () => {
     expect(otherUser.status).toBe(401);
   });
 
-  it("throttles a username across different client addresses", async () => {    const { deps } = await seededDeps();
+  it("throttles a username across different client addresses", async () => {
+    const { deps } = await seededDeps();
     const app = appWith(deps);
     for (let i = 0; i < 5; i += 1) {
       const response = await app.request("/auth/login", {
