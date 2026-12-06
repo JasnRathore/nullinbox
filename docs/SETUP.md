@@ -30,9 +30,14 @@ The app polls Resend every 30 seconds from a background Rust task. That is well 
 
 ## 5. Quotas and limits
 
-Resend's sending, receiving, domain, request-rate, and retention limits change over time. Check the current values at https://resend.com/pricing before implementation and before release.
+The Resend free plan has these limits:
 
-Source: Resend pricing and docs at https://resend.com/pricing (accessed December 2026). These values are non-authoritative and can change, so verify them against current Resend billing documentation before release.
+- 100 emails per day and 3,000 per month. Sent and received both count, and multiple To, CC, or BCC recipients in a sent email count as separate emails. The daily window is a UTC calendar day and resets at midnight UTC.
+- 3 verified domains.
+- 10 requests per second per team.
+- 30-day data retention on all plans, which includes email content, metadata, logs, and metrics.
+
+Source: Resend account quotas and limits at https://resend.com/docs/knowledge-base/account-quotas-and-limits (accessed December 2026).
 
 ## 6. Security
 
@@ -48,7 +53,7 @@ Test emails not arriving: the MX route catches mail for any address at the domai
 
 Test mail arriving but dropped: the filter lowercases and trims each recipient for comparison but stores the original case, so check that the exact recipient address matches a minted address in the sidebar (the account list, see the account switcher flow in [DESIGN.md](DESIGN.md)). If two accounts share a recipient, the first match in Resend's order wins. Everything addressed to an unminted address is dropped silently by design.
 
-Hitting the daily quota: the 100-per-day limit counts sent and received mail together. A burst of test mail can use it up.
+Hitting the daily quota: the free plan allows 100 emails per day, and sent and received both count. A burst of test mail can use it up, and Resend returns 429 `daily_quota_exceeded` until the quota resets at midnight UTC.
 
 API key rejected: HTTP 401 means authentication is missing or invalid. HTTP 403 means the request was rejected, for example a missing User-Agent header, insufficient scope, or an unverified domain. A restricted key or an unverified domain parks polling in NeedsAttention. Re-enter the key on the setup screen, or check the domain.
 

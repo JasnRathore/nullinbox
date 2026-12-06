@@ -16,7 +16,7 @@ nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 des
 - HTML bodies are sanitized. Scripts are stripped, and remote images are blocked by default. Plain text is shown as a fallback.
 - Attachment metadata only: filename, content type, disposition, size, and content-id. Raw attachment bytes stay out of the app.
 
-Resend's sending and receiving limits and data retention change over time. Consult the current values at https://resend.com/pricing before implementation and before release; any quota figure is a point-in-time snapshot, not a guarantee.
+Resend's free plan allows 100 emails per day and 3,000 per month, and both sent and received emails count. It also includes 3 verified domains, 10 requests per second, and 30-day data retention. See https://resend.com/docs/knowledge-base/account-quotas-and-limits for the current limits.
 
 ## Future work
 
