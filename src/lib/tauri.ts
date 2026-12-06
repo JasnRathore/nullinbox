@@ -34,6 +34,29 @@ export interface Account {
   createdAt: string;
 }
 
+/** One row of the mail list for an account. See docs/DATA_MODEL.md. */
+export interface MessageSummary {
+  id: number;
+  accountId: number;
+  fromAddress: string;
+  subject: string | null;
+  receivedAt: string;
+  isRead: boolean;
+  hasAttachments: boolean;
+}
+
+/** The payload of the `mail-refresh` event. */
+export interface MailRefreshPayload {
+  accountId: number | null;
+  newMessages: number;
+}
+
+/** The payload of the `poll-auth-error` event. */
+export interface PollAuthErrorPayload {
+  code: "invalid_api_key" | "forbidden";
+  message: string;
+}
+
 /** The payload of a successful `send_email`: the Resend message id. */
 export interface SendReceipt {
   id: string;
@@ -65,6 +88,19 @@ export function addAccount(): Promise<Account> {
 
 export function deleteAccount(id: number): Promise<void> {
   return invoke<void>("delete_account", { id });
+}
+
+/** The messages for one account, newest first. */
+export function listMessages(accountId: number): Promise<MessageSummary[]> {
+  return invoke<MessageSummary[]>("list_messages", { accountId });
+}
+
+/**
+ * Trigger an immediate poll. Single-flight with the background timer; returns
+ * immediately and emits `mail-refresh` when the poll finishes.
+ */
+export function pollNow(): Promise<void> {
+  return invoke<void>("poll_now");
 }
 
 /**

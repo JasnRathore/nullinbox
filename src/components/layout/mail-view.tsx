@@ -1,28 +1,42 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { ComposeDialog } from "@/components/compose";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccountSidebar } from "@/components/layout/account-sidebar";
 import { Button } from "@/components/ui/button";
-import { mail, paperPlane, plus } from "@/lib/icons";
+import { mail, paperclip, paperPlane, plus, reload, shieldWarning } from "@/lib/icons";
 import {
   addAccount,
   deleteAccount,
   listAccounts,
+  listMessages,
+  pollNow,
   type Account,
   type CmdError,
+  type MessageSummary,
+  type PollAuthErrorPayload,
 } from "@/lib/tauri";
+import { cn } from "@/lib/utils";
 
 function messageOf(error: unknown, fallback: string): string {
   const message = (error as CmdError | undefined)?.message;
   return typeof message === "string" && message.length > 0 ? message : fallback;
 }
 
+/** A short local rendering of the stored ISO 8601 timestamp. */
+function formatReceivedAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 /**
- * The configured view: account sidebar on the left, mail area on the right.
- * Selecting an account scopes the mail area to it. The mail list itself arrives
- * in a later slice, so the area holds a placeholder for the selected account.
+ * The configured view: account sidebar on the left, the selected account's
+ * mail list on the right. The list reloads on the `mail-refresh` event; a
+ * `poll-auth-error` shows an attention banner until the next refresh. See
+ * docs/ARCHITECTURE.md, "Events".
  */
 export function MailView() {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -35,6 +49,17 @@ export function MailView() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
   const [sentFrom, setSentFrom] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<MessageSummary[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // The event listener reads the live selection without resubscribing.
+  const selectedIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
     let active = true;
@@ -62,6 +87,77 @@ export function MailView() {
     return () => window.clearTimeout(timer);
   }, [sentFrom]);
 
+  // Load the selected account's mail list, newest first.
+  useEffect(() => {
+    if (selectedId == null) {
+      setMessages([]);
+      setMessagesError(null);
+      return;
+    }
+    let active = true;
+    setMessages([]);
+    setMessagesLoading(true);
+    setMessagesError(null);
+    listMessages(selectedId)
+      .then((list) => {
+        if (active) setMessages(list);
+      })
+      .catch((err) => {
+        if (active) setMessagesError(messageOf(err, "Could not load messages."));
+      })
+      .finally(() => {
+        if (active) setMessagesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedId]);
+
+  // Reload the list when the new selection differs from the one that was
+  // current when the load started.
+  const reloadMessages = useCallback(async (accountId: number) => {
+    try {
+      const list = await listMessages(accountId);
+      if (selectedIdRef.current === accountId) {
+        setMessages(list);
+        setMessagesError(null);
+      }
+    } catch (err) {
+      if (selectedIdRef.current === accountId) {
+        setMessagesError(messageOf(err, "Could not load messages."));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unlistenRefresh: UnlistenFn | undefined;
+    let unlistenAuth: UnlistenFn | undefined;
+
+    void listen("mail-refresh", () => {
+      // A completed poll clears the attention banner.
+      setAuthError(null);
+      const accountId = selectedIdRef.current;
+      if (accountId != null) void reloadMessages(accountId);
+    }).then((unlisten) => {
+      if (active) unlistenRefresh = unlisten;
+      else unlisten();
+    });
+
+    void listen<PollAuthErrorPayload>("poll-auth-error", (event) => {
+      setAuthError(event.payload.message);
+    }).then((unlisten) => {
+      if (active) unlistenAuth = unlisten;
+      else unlisten();
+    });
+
+    return () => {
+      active = false;
+      unlistenRefresh?.();
+      unlistenAuth?.();
+    };
+  }, [reloadMessages]);
+
   const handleAdd = useCallback(async () => {
     setError(null);
     setAdding(true);
@@ -73,6 +169,15 @@ export function MailView() {
       setError(messageOf(err, "Could not add an account."));
     } finally {
       setAdding(false);
+    }
+  }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setMessagesError(null);
+    try {
+      await pollNow();
+    } catch (err) {
+      setMessagesError(messageOf(err, "Could not refresh mail."));
     }
   }, []);
 
@@ -145,30 +250,126 @@ export function MailView() {
                 Message sent from {sentFrom}.
               </p>
             ) : null}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex items-center justify-between px-6 py-3">
-                <h2 className="text-sm font-medium">Mail list</h2>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => setComposeOpen(true)}
-                >
-                  <Icon icon={paperPlane} />
-                  Compose
-                </Button>
-              </div>
-              <div className="flex flex-1 items-center justify-center p-8 text-center">
-                <div className="max-w-sm space-y-2">
-                  <Icon
-                    icon={mail}
-                    className="mx-auto size-10 text-muted-foreground"
-                  />
-                  <p className="text-sm font-medium">Your mail list is empty</p>
-                  <p className="text-sm text-muted-foreground">
-                    Messages for this account will appear here. Fetching and
-                    reading arrive in a later slice.
-                  </p>
+            {authError ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 border-b bg-destructive/10 px-6 py-3 text-sm text-destructive"
+              >
+                <Icon icon={shieldWarning} className="mt-0.5 size-4 shrink-0" />
+                <div>
+                  <p className="font-medium">Mail sync is paused</p>
+                  <p className="text-destructive/90">{authError}</p>
                 </div>
+              </div>
+            ) : null}
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex items-center justify-between gap-2 px-6 py-3">
+                <h2 className="text-sm font-medium">Mail list</h2>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    aria-label="Refresh mail"
+                    title="Refresh mail"
+                    onClick={() => void handleRefresh()}
+                  >
+                    <Icon icon={reload} className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setComposeOpen(true)}
+                  >
+                    <Icon icon={paperPlane} />
+                    Compose
+                  </Button>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {messagesLoading && messages.length === 0 ? (
+                  <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+                    Loading mail...
+                  </div>
+                ) : messagesError ? (
+                  <div className="flex h-full items-center justify-center p-8 text-center">
+                    <p role="alert" className="text-sm text-destructive">
+                      {messagesError}
+                    </p>
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="flex h-full items-center justify-center p-8 text-center">
+                    <div className="max-w-sm space-y-2">
+                      <Icon
+                        icon={mail}
+                        className="mx-auto size-10 text-muted-foreground"
+                      />
+                      <p className="text-sm font-medium">Your mail list is empty</p>
+                      <p className="text-sm text-muted-foreground">
+                        Messages for this account appear here as they arrive.
+                        Use Refresh to check now.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <ul className="divide-y">
+                    {messages.map((message) => (
+                      <li
+                        key={message.id}
+                        className="flex items-start gap-3 px-6 py-3"
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "mt-2 size-2 shrink-0 rounded-full",
+                            message.isRead ? "bg-transparent" : "bg-primary",
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span
+                              className={cn(
+                                "truncate text-sm",
+                                message.isRead
+                                  ? "text-foreground"
+                                  : "font-semibold text-foreground",
+                              )}
+                            >
+                              {message.fromAddress}
+                            </span>
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {formatReceivedAt(message.receivedAt)}
+                            </span>
+                          </div>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={cn(
+                                "truncate text-sm",
+                                message.isRead
+                                  ? "text-muted-foreground"
+                                  : "text-foreground",
+                              )}
+                            >
+                              {message.subject || "(no subject)"}
+                            </span>
+                            {message.hasAttachments ? (
+                              <Icon
+                                icon={paperclip}
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                aria-label="Has attachments"
+                              />
+                            ) : null}
+                          </div>
+                        </div>
+                        {message.isRead ? null : (
+                          <span className="sr-only">Unread</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           </>

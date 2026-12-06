@@ -78,6 +78,183 @@ pub async fn send_email(
     Err(map_error_status(status.as_u16(), &body))
 }
 
+// --- Receiving -------------------------------------------------------------
+//
+// `GET /emails/receiving` (cursor paginated) and `GET /emails/receiving/{id}`.
+// Failures are classified into the retry classes the poll loop acts on, rather
+// than mapped to the send error codes. See docs/ARCHITECTURE.md, "Polling loop"
+// and "Wire shapes".
+
+/// How the poll loop should react to a failed request. See
+/// docs/ARCHITECTURE.md, "Polling loop", and docs/STATES.md, "Polling loop".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryClass {
+    /// HTTP 401 or 403: the key is bad or missing. Park in NeedsAttention.
+    Auth,
+    /// HTTP 408, 429, a 5xx, or a transport failure: retry on the next cycle.
+    Transient,
+    /// Any other non-2xx, or a malformed body: log and skip this cycle.
+    Other,
+}
+
+/// A classified failure from a receiving request. `status` is absent for a
+/// transport failure, which has no HTTP response.
+#[derive(Debug, Clone)]
+pub struct FetchError {
+    pub class: RetryClass,
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl FetchError {
+    /// A timeout, a connection failure, a DNS error, or a malformed body: retry
+    /// on the next cycle.
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self {
+            class: RetryClass::Transient,
+            status: None,
+            message: message.into(),
+        }
+    }
+
+    /// A local failure that is not a documented retry class: log and skip this
+    /// cycle.
+    pub fn other(message: impl Into<String>) -> Self {
+        Self {
+            class: RetryClass::Other,
+            status: None,
+            message: message.into(),
+        }
+    }
+
+    /// Classify a non-2xx response from its status. See `RetryClass`.
+    fn from_status(status: u16, body: &str) -> Self {
+        let class = match status {
+            401 | 403 => RetryClass::Auth,
+            408 | 429 | 500..=599 => RetryClass::Transient,
+            _ => RetryClass::Other,
+        };
+        Self {
+            class,
+            status: Some(status),
+            message: describe(status, error_detail(body).as_deref()),
+        }
+    }
+}
+
+/// A received email. Both receiving endpoints deserialize into this shape; the
+/// detail endpoint adds `text`, `html`, `message_id`, and `headers`, which stay
+/// `null` on a list entry. Fields are typed as `serde_json::Value` so a missing
+/// or unexpectedly typed value never fails the whole response: `mail.rs`
+/// validates the required fields and maps the rest. Unknown fields are ignored.
+/// See docs/DATA_MODEL.md, "Resend to SQLite mapping".
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ReceivedEmail {
+    #[serde(default)]
+    pub id: serde_json::Value,
+    #[serde(default)]
+    pub from: serde_json::Value,
+    #[serde(default)]
+    pub to: serde_json::Value,
+    #[serde(default)]
+    pub cc: serde_json::Value,
+    #[serde(default)]
+    pub bcc: serde_json::Value,
+    #[serde(default)]
+    pub subject: serde_json::Value,
+    #[serde(default)]
+    pub created_at: serde_json::Value,
+    #[serde(default)]
+    pub text: serde_json::Value,
+    #[serde(default)]
+    pub html: serde_json::Value,
+    #[serde(default)]
+    pub message_id: serde_json::Value,
+    #[serde(default)]
+    pub headers: serde_json::Value,
+    #[serde(default)]
+    pub attachments: serde_json::Value,
+}
+
+/// The list response's envelope. `object` and any other unknown fields are
+/// ignored; `data` defaults to empty.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ReceivedList {
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub data: Vec<ReceivedEmail>,
+}
+
+/// `GET /emails/receiving?limit=100&after=<cursor>`, newest first. The optional
+/// `to` filter is deliberately not sent: minted addresses are matched
+/// case-insensitively client-side. `after` is omitted on the first page.
+pub async fn list_received(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    after: Option<&str>,
+) -> Result<ReceivedList, FetchError> {
+    let mut url = format!("{}/emails/receiving?limit=100", base_url.trim_end_matches('/'));
+    if let Some(cursor) = after {
+        url.push_str("&after=");
+        url.push_str(cursor);
+    }
+
+    let response = http
+        .get(url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| FetchError::transient(format!("list received failed: {e}")))?;
+
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| FetchError::transient(format!("list received body failed: {e}")))?;
+
+    if status.is_success() {
+        serde_json::from_str::<ReceivedList>(&body)
+            .map_err(|e| FetchError::transient(format!("malformed list response: {e}")))
+    } else {
+        Err(FetchError::from_status(status.as_u16(), &body))
+    }
+}
+
+/// `GET /emails/receiving/{id}`: the full message, including body, headers, and
+/// attachments.
+pub async fn get_received(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    id: &str,
+) -> Result<ReceivedEmail, FetchError> {
+    let url = format!("{}/emails/receiving/{id}", base_url.trim_end_matches('/'));
+
+    let response = http
+        .get(url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| FetchError::transient(format!("get received failed: {e}")))?;
+
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| FetchError::transient(format!("get received body failed: {e}")))?;
+
+    if status.is_success() {
+        serde_json::from_str::<ReceivedEmail>(&body)
+            .map_err(|e| FetchError::transient(format!("malformed received response: {e}")))
+    } else {
+        Err(FetchError::from_status(status.as_u16(), &body))
+    }
+}
+
 /// Map a non-2xx Resend response to the documented error code. See
 /// docs/ARCHITECTURE.md, "Send and request error mapping".
 fn map_error_status(status: u16, body: &str) -> CmdError {
@@ -252,5 +429,102 @@ mod tests {
         assert!(request.starts_with("post /emails"), "was: {request}");
         assert!(request.contains("authorization: bearer re_test"));
         assert!(request.contains("user-agent:"));
+    }
+
+    // --- Receiving ----------------------------------------------------------
+
+    async fn list_from(server: &MockServer, http: &reqwest::Client, after: Option<&str>) -> Result<ReceivedList, FetchError> {
+        list_received(http, server.base_url(), "re_test", after).await
+    }
+
+    #[tokio::test]
+    async fn list_received_parses_the_envelope_and_ignores_unknown_fields() {
+        let body = r#"{
+            "object": "list",
+            "has_more": true,
+            "unknown": 1,
+            "data": [
+                {"id":"e_1","from":"a@x.com","to":["jazz-hornet-42@example.com"],
+                 "cc":[], "bcc":[], "subject":"Hi",
+                 "created_at":"2026-12-06T10:00:00.000Z",
+                 "attachments":[{"id":"att_1","filename":"a.pdf"}]}
+            ]
+        }"#;
+        let server = MockServer::start(200, body, None);
+        let http = client(Duration::from_secs(5));
+
+        let parsed = list_from(&server, &http, None).await.unwrap();
+
+        assert!(parsed.has_more);
+        assert_eq!(parsed.data.len(), 1);
+        assert_eq!(parsed.data[0].id.as_str(), Some("e_1"));
+        assert_eq!(
+            parsed.data[0].to.as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn list_received_passes_the_cursor_as_after() {
+        let server = MockServer::start(200, r#"{"has_more":false,"data":[]}"#, None);
+        let http = client(Duration::from_secs(5));
+
+        list_from(&server, &http, Some("e_cursor")).await.unwrap();
+
+        let line = server.request_lines().pop().unwrap();
+        assert!(line.contains("limit=100"), "was: {line}");
+        assert!(line.contains("after=e_cursor"), "was: {line}");
+    }
+
+    #[tokio::test]
+    async fn get_received_reads_the_detail_body() {
+        let body = r#"{"id":"e_1","from":"a@x.com","to":["jazz-hornet-42@example.com"],
+            "created_at":"2026-12-06T10:00:00.000Z","text":"hi","html":"<p>hi</p>",
+            "message_id":"<m@x>","headers":{"from":"a@x.com"}}"#;
+        let server = MockServer::start(200, body, None);
+        let http = client(Duration::from_secs(5));
+
+        let detail = get_received(&http, server.base_url(), "re_test", "e_1")
+            .await
+            .unwrap();
+
+        assert_eq!(detail.id.as_str(), Some("e_1"));
+        assert_eq!(detail.html.as_str(), Some("<p>hi</p>"));
+        assert!(server.request_lines().pop().unwrap().contains("GET /emails/receiving/e_1"));
+    }
+
+    #[tokio::test]
+    async fn receive_statuses_map_to_the_retry_classes() {
+        let cases: &[(u16, RetryClass)] = &[
+            (401, RetryClass::Auth),
+            (403, RetryClass::Auth),
+            (408, RetryClass::Transient),
+            (429, RetryClass::Transient),
+            (500, RetryClass::Transient),
+            (503, RetryClass::Transient),
+            (404, RetryClass::Other),
+            (422, RetryClass::Other),
+        ];
+
+        for (status, expected) in cases {
+            let server = MockServer::start(*status, r#"{"message":"x"}"#, None);
+            let http = client(Duration::from_secs(5));
+
+            let error = list_from(&server, &http, None).await.unwrap_err();
+
+            assert_eq!(error.class, *expected, "HTTP {status}");
+            assert_eq!(error.status, Some(*status));
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_connection_failure_is_transient() {
+        let http = client(Duration::from_secs(5));
+
+        let error = list_received(&http, "http://127.0.0.1:1", "re_test", None)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.class, RetryClass::Transient);
     }
 }

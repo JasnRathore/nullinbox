@@ -2,6 +2,8 @@ mod accounts;
 mod config;
 mod db;
 mod error;
+mod mail;
+mod poll;
 mod resend;
 mod send;
 mod state;
@@ -9,7 +11,7 @@ mod state;
 #[cfg(test)]
 mod testing;
 
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use accounts::Account;
 use config::{Settings, SetupStatus};
@@ -22,8 +24,17 @@ fn get_setup_status(state: State<'_, AppState>) -> Result<SetupStatus, CmdError>
 }
 
 #[tauri::command]
-fn save_config(state: State<'_, AppState>, api_key: String, domain: String) -> Result<(), CmdError> {
-    config::save_config(state.inner(), api_key, domain)
+fn save_config(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    api_key: String,
+    domain: String,
+) -> Result<(), CmdError> {
+    config::save_config(state.inner(), api_key, domain)?;
+    // Saving settings triggers an immediate poll. See docs/ARCHITECTURE.md,
+    // "Tauri command surface".
+    poll::poll_now(state.inner(), &app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -52,6 +63,14 @@ fn delete_account(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
 }
 
 #[tauri::command]
+fn list_messages(
+    state: State<'_, AppState>,
+    account_id: i64,
+) -> Result<Vec<mail::MessageSummary>, CmdError> {
+    mail::list_messages(state.inner(), account_id)
+}
+
+#[tauri::command]
 async fn send_email(
     state: State<'_, AppState>,
     account_id: i64,
@@ -61,6 +80,12 @@ async fn send_email(
     text: Option<String>,
 ) -> Result<send::SendReceipt, CmdError> {
     send::send_email(state.inner(), account_id, to, subject, html, text).await
+}
+
+#[tauri::command]
+fn poll_now(state: State<'_, AppState>, app: AppHandle) -> Result<(), CmdError> {
+    poll::poll_now(state.inner(), &app);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,6 +102,8 @@ pub fn run() {
             let conn = db::open(&data_dir.join("nullinbox.db"))?;
             let config = config::init_config(&conn)?;
             app.manage(AppState::new(conn, config));
+            // Spawn the poll loop only after migrations succeed.
+            poll::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -87,7 +114,9 @@ pub fn run() {
             list_accounts,
             add_account,
             delete_account,
-            send_email
+            list_messages,
+            send_email,
+            poll_now
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

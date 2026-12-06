@@ -186,6 +186,11 @@ pub fn save_config(state: &AppState, api_key: String, domain: String) -> Result<
         .map_err(|_| CmdError::database("config lock poisoned"))?;
     cfg.stored_api_key = Some(api_key);
     cfg.stored_domain = Some(domain);
+    // Saving settings clears any NeedsAttention pause; the command wrapper then
+    // triggers an immediate poll. See docs/ARCHITECTURE.md, "Tauri command
+    // surface".
+    drop(cfg);
+    state.resume_polling();
     Ok(())
 }
 
