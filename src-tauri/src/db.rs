@@ -53,8 +53,18 @@ CREATE INDEX idx_messages_account ON messages(account_id);
 CREATE INDEX idx_messages_received ON messages(received_at DESC);
 "#;
 
+/// Migration 2: tombstones for deleted messages. A deleted `resend_email_id`
+/// is recorded here so the poll treats it as known and never re-imports it
+/// within Resend's retention window. See docs/ARCHITECTURE.md, "Polling loop".
+const MIGRATION_2: &str = r#"
+CREATE TABLE deleted_messages (
+  resend_email_id TEXT PRIMARY KEY,
+  deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+"#;
+
 /// Numbered, forward-only migrations. Each entry is `(version, sql)`.
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1), (2, MIGRATION_2)];
 
 /// Open the database at `path`, enable foreign keys, and run all pending
 /// migrations. `AppState` owns the returned connection.
@@ -123,9 +133,15 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
 
-        for table in ["config", "accounts", "messages", "attachments"] {
+        for table in [
+            "config",
+            "accounts",
+            "messages",
+            "attachments",
+            "deleted_messages",
+        ] {
             let count: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -143,18 +159,54 @@ mod tests {
     }
 
     #[test]
+    fn migration_2_records_a_tombstone_table_with_a_timestamp_default() {
+        let path = temp_db("tombstone");
+        let conn = open(&path).unwrap();
+
+        // The migration row for version 2 exists and the table accepts a row
+        // whose `deleted_at` comes from the schema default.
+        conn.execute(
+            "INSERT INTO deleted_messages (resend_email_id) VALUES ('e_1')",
+            [],
+        )
+        .unwrap();
+        let deleted_at: String = conn
+            .query_row(
+                "SELECT deleted_at FROM deleted_messages WHERE resend_email_id = 'e_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            deleted_at.ends_with('Z') && deleted_at.len() == 24,
+            "deleted_at default is ISO 8601: {deleted_at}"
+        );
+
+        let applied: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(applied, 1);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn migrations_are_idempotent() {
         let path = temp_db("idempotent");
         {
             let mut conn = Connection::open(&path).unwrap();
             migrate(&mut conn).unwrap();
         }
-        // A second open must not re-apply migration 1 or fail.
+        // A second open must not re-apply migrations or fail.
         let conn = open(&path).unwrap();
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(rows, 1);
+        assert_eq!(rows, 2);
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -212,19 +212,42 @@ pub fn mark_read(state: &AppState, id: i64, read: bool) -> Result<(), CmdError> 
 }
 
 /// Permanently delete one message, or `message_not_found`. Its attachments
-/// cascade through the foreign key. See docs/DESIGN.md decision 11.
+/// cascade through the foreign key. The message's `resend_email_id` is
+/// tombstoned in `deleted_messages` in the same transaction, so the poll treats
+/// it as known and never re-imports it. See docs/DESIGN.md decision 11 and
+/// docs/ARCHITECTURE.md, "Polling loop".
 pub fn delete_message(state: &AppState, id: i64) -> Result<(), CmdError> {
-    let conn = state
+    let mut conn = state
         .db
         .lock()
         .map_err(|_| CmdError::database("database lock poisoned"))?;
 
-    let deleted = conn
-        .execute("DELETE FROM messages WHERE id = ?1", [id])
-        .map_err(|e| CmdError::database(format!("delete message {id}: {e}")))?;
-    if deleted == 0 {
+    let tx = conn
+        .transaction()
+        .map_err(|e| CmdError::database(format!("begin message delete: {e}")))?;
+
+    let resend_email_id = tx
+        .query_row(
+            "SELECT resend_email_id FROM messages WHERE id = ?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| CmdError::database(format!("read message {id}: {e}")))?;
+    let Some(resend_email_id) = resend_email_id else {
         return Err(CmdError::message_not_found(format!("message {id} not found")));
-    }
+    };
+
+    tx.execute("DELETE FROM messages WHERE id = ?1", [id])
+        .map_err(|e| CmdError::database(format!("delete message {id}: {e}")))?;
+    tx.execute(
+        "INSERT OR IGNORE INTO deleted_messages (resend_email_id) VALUES (?1)",
+        [resend_email_id],
+    )
+    .map_err(|e| CmdError::database(format!("tombstone message {id}: {e}")))?;
+
+    tx.commit()
+        .map_err(|e| CmdError::database(format!("commit message delete: {e}")))?;
     Ok(())
 }
 
@@ -279,19 +302,19 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
         )
         .await?;
 
-        // A page whose every id is an already-stored minted message ends the
-        // walk early. Foreign ids are never stored, so a page carrying one is
-        // not "all stored".
-        let mut page_all_stored_minted = true;
+        // A page whose every id is an already-stored or deleted minted message
+        // ends the walk early. Foreign ids are never known, so a page carrying
+        // one is not "all known".
+        let mut page_all_known_minted = true;
         for entry in &page.data {
             let Some(id) = entry.id.as_str().filter(|id| !id.is_empty()) else {
-                page_all_stored_minted = false;
+                page_all_known_minted = false;
                 continue;
             };
-            if is_stored(state, id)? {
+            if is_known(state, id)? {
                 continue;
             }
-            page_all_stored_minted = false;
+            page_all_known_minted = false;
 
             let Some(matched) = match_account(entry, &context.accounts) else {
                 continue; // Foreign mail: dropped silently.
@@ -305,7 +328,7 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
             }
         }
 
-        if page_all_stored_minted || !page.has_more {
+        if page_all_known_minted || !page.has_more {
             break;
         }
 
@@ -371,19 +394,24 @@ fn read_account_map(conn: &Connection) -> Result<HashMap<String, i64>, CmdError>
     Ok(map)
 }
 
-fn is_stored(state: &AppState, resend_email_id: &str) -> Result<bool, FetchError> {
+/// Whether the poll already knows this id: it is stored as a message, or it was
+/// deleted and tombstoned. Either way the poll must not re-fetch or re-store it.
+fn is_known(state: &AppState, resend_email_id: &str) -> Result<bool, FetchError> {
     let conn = state
         .db
         .lock()
         .map_err(|_| FetchError::other("database lock poisoned"))?;
     conn.query_row(
-        "SELECT 1 FROM messages WHERE resend_email_id = ?1",
+        "SELECT 1 FROM messages WHERE resend_email_id = ?1
+         UNION ALL
+         SELECT 1 FROM deleted_messages WHERE resend_email_id = ?1
+         LIMIT 1",
         [resend_email_id],
         |_| Ok(()),
     )
     .optional()
     .map(|found| found.is_some())
-    .map_err(|e| FetchError::other(format!("check stored {resend_email_id}: {e}")))
+    .map_err(|e| FetchError::other(format!("check known {resend_email_id}: {e}")))
 }
 
 /// The account a list entry belongs to. The first recipient that matches a
@@ -1321,9 +1349,86 @@ mod tests {
 
         assert_eq!(count(&state, "messages"), 0);
         assert_eq!(count(&state, "attachments"), 0, "attachments cascade");
+        assert_eq!(count(&state, "deleted_messages"), 1, "a tombstone is written");
+        let tombstoned: String = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT resend_email_id FROM deleted_messages",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tombstoned, "e_del");
 
         let error = delete_message(&state, message_id).unwrap_err();
         assert_eq!(error.code, "message_not_found");
+    }
+
+    #[test]
+    fn delete_message_unknown_id_is_message_not_found_and_writes_no_tombstone() {
+        let state = state_with("http://127.0.0.1:1", "delete-missing");
+
+        let error = delete_message(&state, 999).unwrap_err();
+
+        assert_eq!(error.code, "message_not_found");
+        assert_eq!(count(&state, "deleted_messages"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_message_is_not_re_imported_by_a_poll() {
+        let account = "jazz-hornet-42@example.com";
+        let to = format!(r#"["{account}"]"#);
+        let page = list_page(&[list_item("e_del", &to)], false);
+        let server = MockServer::routed(vec![
+            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json(
+                "/emails/receiving/e_del",
+                200,
+                detail("e_del", "a@x.com", &to, "2026-12-06T10:00:00.000Z", ""),
+            ),
+        ]);
+        let state = state_with(server.base_url(), "reimport");
+        let account_id = add_account(&state, account);
+        let message_id = insert_message(&state, account_id, "e_del");
+        delete_message(&state, message_id).unwrap();
+        assert_eq!(count(&state, "messages"), 0);
+        assert_eq!(count(&state, "deleted_messages"), 1);
+
+        let summary = poll_new_mail(&state).await.unwrap();
+
+        assert_eq!(summary.new_messages, 0);
+        assert_eq!(count(&state, "messages"), 0, "the deleted message is not re-imported");
+        assert_eq!(count(&state, "deleted_messages"), 1, "still one tombstone");
+        assert_eq!(
+            server.requests_matching("/emails/receiving/e_del"),
+            0,
+            "the deleted id is never re-fetched"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_early_stops_on_a_page_of_deleted_minted_ids() {
+        let account = "jazz-hornet-42@example.com";
+        let to = format!(r#"["{account}"]"#);
+        let page1 = list_page(&[list_item("e_del", &to)], true);
+        let page2 = list_page(&[list_item("e_2", &to)], false);
+        let server = MockServer::routed(vec![
+            Route::json("&after=", 200, page2),
+            Route::json("/emails/receiving?limit=100", 200, page1),
+        ]);
+        let state = state_with(server.base_url(), "deleted-early-stop");
+        let account_id = add_account(&state, account);
+        let message_id = insert_message(&state, account_id, "e_del");
+        delete_message(&state, message_id).unwrap();
+
+        let summary = poll_new_mail(&state).await.unwrap();
+
+        assert_eq!(summary.new_messages, 0);
+        assert_eq!(server.requests_matching("&after="), 0, "must not fetch page 2");
+        assert_eq!(count(&state, "messages"), 0);
+        assert_eq!(count(&state, "deleted_messages"), 1);
     }
 }
 
