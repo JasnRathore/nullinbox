@@ -186,7 +186,7 @@ The client deserializes responses with serde, ignores unknown fields, and turns 
 
 ## Configuration precedence
 
-The effective API key and domain come from the `.env` override when `RESEND_KEY` and `DOMAIN` are both set; otherwise they come from the SQLite `config` table. `get_setup_status` returns configured true in either case, so the setup screen is skipped under the override. While the override is present, Settings shows the values as read-only, and `save_config` writes the SQLite config without changing the effective values. The frontend reads `configSource` from `get_setup_status` to decide whether the Settings key and domain fields are editable; they are read-only when the source is `env`. Removing the environment variables makes the stored config effective again.
+The effective API key and domain come from the `.env` override when `RESEND_KEY` and `DOMAIN` are both set; otherwise they come from the SQLite `config` table. `get_setup_status` returns configured true in either case, so the setup screen is skipped under the override. While the override is present, Settings shows the values as read-only, and `save_config` writes the SQLite config without changing the effective values. The frontend reads `configSource` from `get_setup_status` to decide whether the Settings key and domain fields are editable; they are read-only when the source is `env`. Removing the environment variables makes the stored config effective again. The override is honored in any build when both variables are present; a packaged build ships no `.env`, so production uses the stored config.
 
 ## Security posture
 

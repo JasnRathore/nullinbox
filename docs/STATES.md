@@ -6,15 +6,15 @@ These are the states a user experiences in nullinbox. The app begins with first-
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Unconfigured
-  [*] --> Ready: env override fully configured
+  [*] --> Unconfigured: neither env nor stored config
   Unconfigured --> SetupScreen
-  SetupScreen --> Ready: setup saved
+  SetupScreen --> Ready: stored config saved
+  [*] --> Ready: env override configured
   Ready --> SetupScreen: edit settings (key/domain)
   Ready --> [*]
 ```
 
-On first run the user sees a setup screen. It asks for the Resend API key and the domain. Once setup is saved, the app is ready. The user can return to the setup screen to edit the key or domain. Under a `.env` override the app treats itself as configured and skips the setup screen, and Settings shows the key and domain as read-only; removing the environment variables makes the stored config effective and editable again.
+The app is Unconfigured only when neither the environment nor the stored config supplies a key and domain. On a first run with no config the user sees the setup screen, and once setup is saved the app is Ready. A restart with stored config starts Ready directly. Under a `.env` override the app also starts Ready and skips the setup screen, and Settings shows the key and domain as read-only; removing the environment variables makes the stored config effective and editable again.
 
 ## Polling loop
 
