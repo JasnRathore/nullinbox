@@ -13,7 +13,7 @@ stateDiagram-v2
   Ready --> [*]
 ```
 
-On first run the user sees a setup screen. It asks for the Resend API key and the domain. Once setup is saved, the app is ready. The user can return to the setup screen to edit the key or domain.
+On first run the user sees a setup screen. It asks for the Resend API key and the domain. Once setup is saved, the app is ready. The user can return to the setup screen to edit the key or domain. Under a `.env` override the app treats itself as configured and skips the setup screen, and Settings shows the key and domain as read-only; removing the environment variables makes the stored config effective and editable again.
 
 ## Polling loop
 

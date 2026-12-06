@@ -42,7 +42,7 @@ See [DATA_MODEL.md](./DATA_MODEL.md) for the schema and the shared types, and [S
 The frontend invokes these commands via `invoke`. Commands are thin wrappers. They hold no state and delegate to the module that owns the task.
 
 ```
-get_setup_status() -> { configured: bool, domain: string | null }
+get_setup_status() -> { configured: bool, domain: string | null, configSource: "env" | "sqlite" }
 save_config(api_key: string, domain: string) -> void
 
 list_accounts() -> Account[]
@@ -186,7 +186,7 @@ The client deserializes responses with serde, ignores unknown fields, and turns 
 
 ## Configuration precedence
 
-The effective API key and domain come from the `.env` override when `RESEND_KEY` and `DOMAIN` are both set; otherwise they come from the SQLite `config` table. `get_setup_status` returns configured true in either case, so the setup screen is skipped under the override. While the override is present, Settings shows the values as read-only, and `save_config` writes the SQLite config without changing the effective values. Removing the environment variables makes the stored config effective again.
+The effective API key and domain come from the `.env` override when `RESEND_KEY` and `DOMAIN` are both set; otherwise they come from the SQLite `config` table. `get_setup_status` returns configured true in either case, so the setup screen is skipped under the override. While the override is present, Settings shows the values as read-only, and `save_config` writes the SQLite config without changing the effective values. The frontend reads `configSource` from `get_setup_status` to decide whether the Settings key and domain fields are editable; they are read-only when the source is `env`. Removing the environment variables makes the stored config effective again.
 
 ## Security posture
 

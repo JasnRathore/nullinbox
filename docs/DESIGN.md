@@ -128,7 +128,7 @@ User need: get to a working mail list with the least friction. Decision: 16.
 
 ### Account switcher sidebar
 
-The sidebar lists the user's minted addresses. One click switches the mail list to that account. The account menu offers add account and delete account.
+The sidebar lists the user's minted addresses. One click switches the mail list to that account. The account menu offers add account and delete account. After deleting the selected account, selection moves to the first remaining account, or to an empty state if none remain; the empty state shows a prompt to add an account.
 
 User need: keep separate mail flows for each minted address without logging in or out. Decision: 8, 9.
 
