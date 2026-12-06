@@ -103,7 +103,7 @@ The `Account`, `MessageSummary`, and `MessageFull` types are defined in [DATA_MO
 
 1. `poll.rs` calls `mail.rs` to list received emails from Resend.
 2. `mail.rs` inspects every recipient in each message's `to` array, lowercased and trimmed, and keeps the message only if some recipient matches a minted account. When several recipients match different accounts, the account of the first matching recipient wins (first-match tie-break). Everything else is dropped silently. This is the foreign-mail rule, detailed in [DATA_MODEL.md](./DATA_MODEL.md).
-3. For each kept message, `mail.rs` calls `GET /emails/receiving/{id}` once to fetch the body and headers, then stores the row with `INSERT OR IGNORE` keyed on the unique `resend_email_id`. If that detail call fails, the message is not stored this cycle and is retried on a later cycle; the unique id keeps the retry idempotent. Missing optional fields are stored as `NULL`.
+3. `mail.rs` skips ids that are already stored, and for each new message calls `GET /emails/receiving/{id}` once to fetch the body and headers. It inserts the message row and its attachment rows in one SQLite transaction, so a failure stores nothing for that message and it is retried on a later cycle. The unique `resend_email_id` keeps the retry idempotent. Missing optional fields are stored as `NULL`.
 4. `poll.rs` emits a `mail-refresh` event after the poll finishes.
 
 `poll_now()` triggers the same loop manually from Settings. Polls are single-flight: a boolean flag in `AppState` guards the loop so only one poll runs at a time, a trigger during a running poll is coalesced into it, and the command returns immediately; the frontend still receives the `mail-refresh` event only when the in-flight poll finishes. The loop state machine is in [STATES.md](./STATES.md).
@@ -154,6 +154,17 @@ The API key and the domain are entered on the first-run setup screen and stored 
 
 `account_not_found` is returned when `send_email` gets an `account_id` that is not in the database. `not_configured` is returned when the API key or domain is missing from `config`. Domain-verification failures come only from Resend as the 403 `domain_not_verified` row; the app does not perform a local domain-verification check.
 
+### Command error codes
+
+Besides the send errors above, commands share a small set of codes:
+
+- `mint_collision`: `add_account` could not find a free address after 5 retries.
+- `database_error`: a SQLite read or write failed.
+- `config_error`: a config write failed.
+- `migration_error`: a migration failed at startup; the app reports it and does not start the poll task.
+
+Every command returns `Result<T, CmdError>` and uses `database_error` or `config_error` on failure, and `add_account` also uses `mint_collision`.
+
 ### Wire shapes
 
 The client deserializes responses with serde, ignores unknown fields, and turns missing optional fields into `None`. A received email in the list response looks like:
@@ -167,6 +178,10 @@ The client deserializes responses with serde, ignores unknown fields, and turns 
 ```json
 { "statusCode": 403, "name": "validation_error", "message": "The domain is not verified" }
 ```
+
+## Configuration precedence
+
+The effective API key and domain come from the `.env` override when `RESEND_KEY` and `DOMAIN` are both set; otherwise they come from the SQLite `config` table. `get_setup_status` returns configured true in either case, so the setup screen is skipped under the override. While the override is present, Settings shows the values as read-only, and `save_config` writes the SQLite config without changing the effective values. Removing the environment variables makes the stored config effective again.
 
 ## Security posture
 
