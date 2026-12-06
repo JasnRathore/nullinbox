@@ -317,7 +317,7 @@ fn is_domain_not_verified(message: &str) -> bool {
 /// Whether an error message names the API key, which marks a 400/422 as an
 /// auth failure rather than a bad request. Resend says "API key is invalid"
 /// and "Missing API key".
-fn mentions_api_key(message: &str) -> bool {
+pub(crate) fn mentions_api_key(message: &str) -> bool {
     message.to_lowercase().contains("api key")
 }
 

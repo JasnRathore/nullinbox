@@ -66,6 +66,7 @@ CREATE TABLE schema_migrations (
 - `accounts`: the minted addresses. `accounts.rs` owns it. Each row is one address such as `jazz-hornet-42@example.com`. `name` is derived from the address: the local part title-cased, such as `Jazz Hornet 42` for `jazz-hornet-42@example.com`. Deleting an account cascades to its messages.
 - `messages`: inbound mail. `mail.rs` owns it. Each row is one received message addressed to a minted account.
 - `attachments`: metadata for message attachments. `mail.rs` owns it. Rows link to a message and cascade on delete.
+- `deleted_messages`: tombstones for permanently deleted messages. `mail.rs` owns it. Each row records a `resend_email_id` the poll must never re-store.
 
 ### Indexes
 
@@ -75,6 +76,17 @@ CREATE TABLE schema_migrations (
 ### Migrations
 
 At startup, `db.rs` runs one transaction: it creates `schema_migrations` if absent, reads the highest recorded `version`, and applies each pending migration in ascending order, inserting a row with that `version` for each. If any step fails, the transaction rolls back, the app reports the error, and it does not start the poll task. Migration 1 creates `config`, `accounts`, `messages`, `attachments`, the two indexes, and inserts the `version = 1` row. `db.rs` creates `schema_migrations` before migration 1 runs, so it is not part of migration 1. Migration 1's SQL is exactly the schema block above, the four `CREATE TABLE` statements and the two `CREATE INDEX` statements, followed by `INSERT INTO schema_migrations (version) VALUES (1)`.
+
+Migration 2 adds `deleted_messages`, a tombstone for permanently deleted messages:
+
+```sql
+CREATE TABLE deleted_messages (
+  resend_email_id TEXT PRIMARY KEY,
+  deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+```
+
+Deleting a message removes its `messages` row and records its `resend_email_id` here in the same transaction. The poll treats a tombstoned id as known, so a deleted message is never re-imported from Resend's retention window. This is what makes delete permanent.
 
 ## Foreign-mail rule
 

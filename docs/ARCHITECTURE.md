@@ -25,7 +25,7 @@ All backend modules live under `src-tauri/src`. Each line gives the module's res
 - `mail.rs`: polling inbound (list received emails, store new ones), list/get/mark-read/delete messages. Owns message rows and the foreign-mail filter.
 - `send.rs`: compose + send via Resend. Owns outbound sending.
 - `poll.rs`: background task: every 30 s, calls `mail.rs` to fetch and store new inbound mail, then emits a refresh event to the frontend. Owns the poll loop and only talks to `mail.rs`.
-- `resend.rs`: the Resend API client, built on the official Rust SDK, crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). Sends mail with `POST /emails` and reads received mail with `GET /emails/receiving`. Owns the wire format and has no state.
+- `resend.rs`: the Resend API client, a thin `reqwest` client over Resend's REST API. Sends mail with `POST /emails` and reads received mail with `GET /emails/receiving`. Owns the wire format and has no state.
 
 See [DATA_MODEL.md](./DATA_MODEL.md) for the schema and the shared types, and [STATES.md](./STATES.md) for the state machines.
 
@@ -125,7 +125,7 @@ The schema and the TypeScript types shared with the frontend are in [DATA_MODEL.
 
 ## Resend client
 
-The `resend-rs` crate and its features are pinned in `src-tauri/Cargo.toml` (version 0.40.0 at the time of writing). HTML bodies are sanitized with the `ammonia` crate; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). `resend.rs` is a thin client over Resend's REST API, built on the official Rust SDK crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
+`resend.rs` is a thin `reqwest` client over Resend's REST API rather than the official `resend-rs` SDK: the send path must read the raw HTTP status and error body to map each condition to the documented error code, and the base URL is injectable so tests can point it at a local mock server. HTML bodies are sanitized with the `ammonia` crate; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
 
 - Send: `POST /emails` with `{ from, to, subject, html, text? }`. Returns `{ id }`.
 - List received: `GET /emails/receiving?limit=100&after=<cursor>`, newest first. Responses use cursor pagination with `object`, `has_more`, and `data`; the next page passes `after=<last id>`. An optional `to` filter takes up to 20 comma-separated addresses and matches exactly and case-sensitively. The app fetches without that filter and matches case-insensitively client-side, because minted addresses are stored lowercase and a match must ignore the sender's casing.

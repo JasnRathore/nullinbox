@@ -45,10 +45,11 @@ enum PollOutcome {
 }
 
 impl PollOutcome {
-    /// The `poll-auth-error` code for a 401 or 403. `invalid_api_key` for 401,
-    /// `forbidden` for 403. See docs/ARCHITECTURE.md, "Events".
-    fn auth_code(status: u16) -> &'static str {
-        if status == 401 {
+    /// The `poll-auth-error` code. `invalid_api_key` for a 401 or an API-key
+    /// message (Resend reports an invalid key on the receiving endpoint as a
+    /// 400); `forbidden` otherwise. See docs/ARCHITECTURE.md, "Events".
+    fn auth_code(status: u16, message: &str) -> &'static str {
+        if status == 401 || crate::resend::mentions_api_key(message) {
             "invalid_api_key"
         } else {
             "forbidden"
@@ -109,7 +110,7 @@ async fn run_poll(app: AppHandle) {
         }
         PollOutcome::Auth { status, message } => {
             let payload = AuthErrorEvent {
-                code: PollOutcome::auth_code(status),
+                code: PollOutcome::auth_code(status, &message),
                 message,
             };
             if let Err(error) = app.emit("poll-auth-error", payload) {
@@ -196,9 +197,9 @@ mod tests {
         let outcome = poll_once(&state).await;
 
         match outcome {
-            PollOutcome::Auth { status, .. } => {
+            PollOutcome::Auth { status, message } => {
                 assert_eq!(status, 401);
-                assert_eq!(PollOutcome::auth_code(status), "invalid_api_key");
+                assert_eq!(PollOutcome::auth_code(status, &message), "invalid_api_key");
             }
             other => panic!("expected auth, got {other:?}"),
         }
@@ -235,9 +236,9 @@ mod tests {
         let outcome = poll_once(&state).await;
 
         match outcome {
-            PollOutcome::Auth { status, .. } => {
+            PollOutcome::Auth { status, message } => {
                 assert_eq!(status, 403);
-                assert_eq!(PollOutcome::auth_code(status), "forbidden");
+                assert_eq!(PollOutcome::auth_code(status, &message), "forbidden");
             }
             other => panic!("expected auth, got {other:?}"),
         }
