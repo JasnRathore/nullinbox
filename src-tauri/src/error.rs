@@ -49,6 +49,41 @@ impl CmdError {
     pub fn mint_collision(message: impl Into<String>) -> Self {
         Self::new("mint_collision", message)
     }
+
+    // The send error codes. See docs/ARCHITECTURE.md, "Send and request error
+    // mapping", for the exact condition each one covers.
+
+    pub fn invalid_recipient(message: impl Into<String>) -> Self {
+        Self::new("invalid_recipient", message)
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new("unauthorized", message)
+    }
+
+    pub fn domain_not_verified(message: impl Into<String>) -> Self {
+        Self::new("domain_not_verified", message)
+    }
+
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new("rate_limited", message)
+    }
+
+    pub fn network_error(message: impl Into<String>) -> Self {
+        Self::new("network_error", message)
+    }
+
+    pub fn server_error(message: impl Into<String>) -> Self {
+        Self::new("server_error", message)
+    }
+
+    pub fn not_configured(message: impl Into<String>) -> Self {
+        Self::new("not_configured", message)
+    }
+
+    pub fn unexpected_error(message: impl Into<String>) -> Self {
+        Self::new("unexpected_error", message)
+    }
 }
 
 impl std::fmt::Display for CmdError {

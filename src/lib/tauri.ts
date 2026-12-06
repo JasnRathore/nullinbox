@@ -34,6 +34,11 @@ export interface Account {
   createdAt: string;
 }
 
+/** The payload of a successful `send_email`: the Resend message id. */
+export interface SendReceipt {
+  id: string;
+}
+
 export function getSetupStatus(): Promise<SetupStatus> {
   return invoke<SetupStatus>("get_setup_status");
 }
@@ -60,4 +65,19 @@ export function addAccount(): Promise<Account> {
 
 export function deleteAccount(id: number): Promise<void> {
   return invoke<void>("delete_account", { id });
+}
+
+/**
+ * Send a message from the chosen account. `html` is the rendered body and
+ * `text` the plain-text fallback. Resolves to the Resend receipt; sent mail is
+ * not stored locally.
+ */
+export function sendEmail(
+  accountId: number,
+  to: string,
+  subject: string,
+  html: string,
+  text?: string,
+): Promise<SendReceipt> {
+  return invoke<SendReceipt>("send_email", { accountId, to, subject, html, text });
 }

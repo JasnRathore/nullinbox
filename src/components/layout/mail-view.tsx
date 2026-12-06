@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 
+import { ComposeDialog } from "@/components/compose";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccountSidebar } from "@/components/layout/account-sidebar";
 import { Button } from "@/components/ui/button";
-import { mail, plus } from "@/lib/icons";
+import { mail, paperPlane, plus } from "@/lib/icons";
 import {
   addAccount,
   deleteAccount,
@@ -32,6 +33,8 @@ export function MailView() {
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Account | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [sentFrom, setSentFrom] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -52,6 +55,13 @@ export function MailView() {
     };
   }, []);
 
+  // A sent confirmation is brief; clear it on its own.
+  useEffect(() => {
+    if (!sentFrom) return;
+    const timer = window.setTimeout(() => setSentFrom(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [sentFrom]);
+
   const handleAdd = useCallback(async () => {
     setError(null);
     setAdding(true);
@@ -65,6 +75,12 @@ export function MailView() {
       setAdding(false);
     }
   }, []);
+
+  function handleSent() {
+    const account = accounts.find((item) => item.id === selectedId);
+    setComposeOpen(false);
+    setSentFrom(account?.address ?? null);
+  }
 
   function requestDelete(account: Account) {
     setDeleteError(null);
@@ -121,9 +137,25 @@ export function MailView() {
                 {selected.address}
               </p>
             </header>
+            {sentFrom ? (
+              <p
+                role="status"
+                className="border-b bg-muted/40 px-6 py-2 text-sm text-muted-foreground"
+              >
+                Message sent from {sentFrom}.
+              </p>
+            ) : null}
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="px-6 py-3">
+              <div className="flex items-center justify-between px-6 py-3">
                 <h2 className="text-sm font-medium">Mail list</h2>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setComposeOpen(true)}
+                >
+                  <Icon icon={paperPlane} />
+                  Compose
+                </Button>
               </div>
               <div className="flex flex-1 items-center justify-center p-8 text-center">
                 <div className="max-w-sm space-y-2">
@@ -192,6 +224,16 @@ export function MailView() {
           setDeleteError(null);
         }}
       />
+
+      {selected ? (
+        <ComposeDialog
+          open={composeOpen}
+          accounts={accounts}
+          defaultAccountId={selected.id}
+          onSent={handleSent}
+          onClose={() => setComposeOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

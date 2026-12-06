@@ -2,7 +2,12 @@ mod accounts;
 mod config;
 mod db;
 mod error;
+mod resend;
+mod send;
 mod state;
+
+#[cfg(test)]
+mod testing;
 
 use tauri::{Manager, State};
 
@@ -46,6 +51,18 @@ fn delete_account(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
     accounts::delete_account(state.inner(), id)
 }
 
+#[tauri::command]
+async fn send_email(
+    state: State<'_, AppState>,
+    account_id: i64,
+    to: String,
+    subject: String,
+    html: String,
+    text: Option<String>,
+) -> Result<send::SendReceipt, CmdError> {
+    send::send_email(state.inner(), account_id, to, subject, html, text).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Development convenience: a `.env` at the repo root supplies RESEND_KEY and
@@ -69,7 +86,8 @@ pub fn run() {
             set_theme,
             list_accounts,
             add_account,
-            delete_account
+            delete_account,
+            send_email
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
