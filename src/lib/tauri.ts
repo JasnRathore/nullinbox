@@ -126,6 +126,11 @@ export function markRead(id: number, read: boolean): Promise<void> {
   return invoke<void>("mark_read", { id, read });
 }
 
+/** Permanently delete one message. Errors `message_not_found` for an unknown id. */
+export function deleteMessage(id: number): Promise<void> {
+  return invoke<void>("delete_message", { id });
+}
+
 /**
  * Trigger an immediate poll. Single-flight with the background timer; returns
  * immediately and emits `mail-refresh` when the poll finishes.

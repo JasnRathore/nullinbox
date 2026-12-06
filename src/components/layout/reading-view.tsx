@@ -1,7 +1,7 @@
 import { Icon } from "@iconify/react";
 
 import { Button } from "@/components/ui/button";
-import { arrowLeft, file } from "@/lib/icons";
+import { arrowLeft, file, trash } from "@/lib/icons";
 import type { AttachmentMeta, MessageFull } from "@/lib/tauri";
 
 /** A short local rendering of the stored ISO 8601 timestamp. */
@@ -41,6 +41,7 @@ interface ReadingViewProps {
   loading: boolean;
   error: string | null;
   onBack: () => void;
+  onDelete: () => void;
 }
 
 /**
@@ -54,6 +55,7 @@ export function ReadingView({
   loading,
   error,
   onBack,
+  onDelete,
 }: ReadingViewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -67,6 +69,18 @@ export function ReadingView({
         >
           <Icon icon={arrowLeft} />
           Mail list
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8"
+          aria-label="Delete message"
+          title="Delete message"
+          disabled={message === null}
+          onClick={onDelete}
+        >
+          <Icon icon={trash} className="size-4" />
         </Button>
       </header>
 

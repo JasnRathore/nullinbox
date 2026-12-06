@@ -211,6 +211,23 @@ pub fn mark_read(state: &AppState, id: i64, read: bool) -> Result<(), CmdError> 
     Ok(())
 }
 
+/// Permanently delete one message, or `message_not_found`. Its attachments
+/// cascade through the foreign key. See docs/DESIGN.md decision 11.
+pub fn delete_message(state: &AppState, id: i64) -> Result<(), CmdError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| CmdError::database("database lock poisoned"))?;
+
+    let deleted = conn
+        .execute("DELETE FROM messages WHERE id = ?1", [id])
+        .map_err(|e| CmdError::database(format!("delete message {id}: {e}")))?;
+    if deleted == 0 {
+        return Err(CmdError::message_not_found(format!("message {id} not found")));
+    }
+    Ok(())
+}
+
 /// The attachment rows for one message, oldest first. `resend_attachment_id`
 /// is surfaced as `id`. See docs/DATA_MODEL.md, "Field mapping".
 fn read_attachments(conn: &Connection, message_id: i64) -> Result<Vec<AttachmentMeta>, CmdError> {
@@ -1281,6 +1298,31 @@ mod tests {
         assert!(!read_flag(&state, message_id));
 
         let error = mark_read(&state, 999, true).unwrap_err();
+        assert_eq!(error.code, "message_not_found");
+    }
+
+    #[test]
+    fn delete_message_removes_it_and_cascades_attachments() {
+        let state = state_with("http://127.0.0.1:1", "delete");
+        let account_id = add_account(&state, "jazz-hornet-42@example.com");
+        let message_id = insert_message(&state, account_id, "e_del");
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO attachments (resend_attachment_id, message_id, filename)
+                 VALUES ('att_1', ?1, 'note.pdf')",
+                [message_id],
+            )
+            .unwrap();
+        }
+        assert_eq!(count(&state, "attachments"), 1);
+
+        delete_message(&state, message_id).unwrap();
+
+        assert_eq!(count(&state, "messages"), 0);
+        assert_eq!(count(&state, "attachments"), 0, "attachments cascade");
+
+        let error = delete_message(&state, message_id).unwrap_err();
         assert_eq!(error.code, "message_not_found");
     }
 }

@@ -81,6 +81,11 @@ fn mark_read(state: State<'_, AppState>, id: i64, read: bool) -> Result<(), CmdE
 }
 
 #[tauri::command]
+fn delete_message(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    mail::delete_message(state.inner(), id)
+}
+
+#[tauri::command]
 async fn send_email(
     state: State<'_, AppState>,
     account_id: i64,
@@ -127,6 +132,7 @@ pub fn run() {
             list_messages,
             get_message,
             mark_read,
+            delete_message,
             send_email,
             poll_now
         ])

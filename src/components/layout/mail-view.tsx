@@ -7,10 +7,11 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccountSidebar } from "@/components/layout/account-sidebar";
 import { ReadingView } from "@/components/layout/reading-view";
 import { Button } from "@/components/ui/button";
-import { mail, paperclip, paperPlane, plus, reload, shieldWarning } from "@/lib/icons";
+import { mail, paperclip, paperPlane, plus, reload, shieldWarning, trash } from "@/lib/icons";
 import {
   addAccount,
   deleteAccount,
+  deleteMessage,
   getMessage,
   listAccounts,
   listMessages,
@@ -66,6 +67,14 @@ export function MailView() {
   const [openMessage, setOpenMessage] = useState<MessageFull | null>(null);
   const [openMessageLoading, setOpenMessageLoading] = useState(false);
   const [openMessageError, setOpenMessageError] = useState<string | null>(null);
+
+  // A pending permanent delete, from the mail list or the reading view.
+  const [pendingDeleteMessage, setPendingDeleteMessage] = useState<{
+    id: number;
+    label: string;
+  } | null>(null);
+  const [deletingMessage, setDeletingMessage] = useState(false);
+  const [deleteMessageError, setDeleteMessageError] = useState<string | null>(null);
 
   // The event listener reads the live selection without resubscribing.
   const selectedIdRef = useRef<number | null>(null);
@@ -268,6 +277,34 @@ export function MailView() {
     }
   }
 
+  function requestDeleteMessage(id: number, label: string) {
+    setDeleteMessageError(null);
+    setPendingDeleteMessage({ id, label });
+  }
+
+  function requestDeleteOpenMessage() {
+    if (!openMessage) return;
+    requestDeleteMessage(openMessage.id, openMessage.subject || openMessage.fromAddress);
+  }
+
+  async function confirmDeleteMessage() {
+    if (!pendingDeleteMessage) return;
+    const { id } = pendingDeleteMessage;
+    setDeletingMessage(true);
+    setDeleteMessageError(null);
+    try {
+      await deleteMessage(id);
+      setMessages((current) => current.filter((item) => item.id !== id));
+      // If the deleted message was open, return to the mail list.
+      setOpenMessageId((current) => (current === id ? null : current));
+      setPendingDeleteMessage(null);
+    } catch (err) {
+      setDeleteMessageError(messageOf(err, "Could not delete the message."));
+    } finally {
+      setDeletingMessage(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
@@ -297,6 +334,7 @@ export function MailView() {
             loading={openMessageLoading}
             error={openMessageError}
             onBack={() => setOpenMessageId(null)}
+            onDelete={requestDeleteOpenMessage}
           />
         ) : selected ? (
           <>
@@ -382,7 +420,7 @@ export function MailView() {
                     {messages.map((message) => (
                       <li
                         key={message.id}
-                        className="flex items-start gap-2 py-3 pl-6 pr-6 hover:bg-accent/50"
+                        className="flex items-start gap-2 py-3 pl-6 pr-3 hover:bg-accent/50"
                       >
                         <button
                           type="button"
@@ -436,6 +474,22 @@ export function MailView() {
                             <span className="sr-only">Unread</span>
                           )}
                         </button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0"
+                          aria-label="Delete message"
+                          title="Delete message"
+                          onClick={() =>
+                            requestDeleteMessage(
+                              message.id,
+                              message.subject || message.fromAddress,
+                            )
+                          }
+                        >
+                          <Icon icon={trash} className="size-4" />
+                        </Button>
                       </li>
                     ))}
                   </ul>
@@ -493,6 +547,31 @@ export function MailView() {
           if (deleting) return;
           setPendingDelete(null);
           setDeleteError(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingDeleteMessage !== null}
+        title="Delete message?"
+        description={
+          pendingDeleteMessage ? (
+            <>
+              This permanently deletes{" "}
+              <span className="font-medium text-foreground">
+                {pendingDeleteMessage.label}
+              </span>
+              . This cannot be undone.
+            </>
+          ) : null
+        }
+        confirmLabel="Delete message"
+        busy={deletingMessage}
+        error={deleteMessageError}
+        onConfirm={() => void confirmDeleteMessage()}
+        onCancel={() => {
+          if (deletingMessage) return;
+          setPendingDeleteMessage(null);
+          setDeleteMessageError(null);
         }}
       />
 
