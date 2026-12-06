@@ -34,7 +34,7 @@ Why: the core promise of nullinbox is that a new identity costs one click. Local
 
 ### 3. Backend: all Rust inside the Tauri process
 
-The backend is Rust inside the Tauri process. There is no Node, no second process, and no public webhook URL. The Resend API key lives only in the Rust process, never in the browser or JS frontend. The key is entered once on the first-run setup screen; the Rust process receives it there, validates it, and stores it, and it is never returned to the frontend.
+The backend is Rust inside the Tauri process. There is no Node, no second process, and no public webhook URL. The Resend API key lives only in the Rust process, never in the browser or JS frontend. The key is entered once on the first-run setup screen; the Rust process receives it there, validates it, and stores it, and it is never returned to the frontend. The key must be a non-empty string with no surrounding whitespace and must start with `re_`; the app rejects a key that fails this before storing it, and Resend confirms full validity on the first API call.
 
 Why: the API key is a secret. Keeping it in the Rust process, the desktop equivalent of a server side, is the simplest way to keep it out of the frontend.
 

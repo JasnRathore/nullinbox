@@ -125,7 +125,7 @@ The schema and the TypeScript types shared with the frontend are in [DATA_MODEL.
 
 ## Resend client
 
-The `resend-rs` crate version and features are pinned in `src-tauri/Cargo.toml`. HTML bodies are sanitized with the `ammonia` crate; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). `resend.rs` is a thin client over Resend's REST API, built on the official Rust SDK crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
+The `resend-rs` crate and its features are pinned in `src-tauri/Cargo.toml` (version 0.40.0 at the time of writing). HTML bodies are sanitized with the `ammonia` crate; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). `resend.rs` is a thin client over Resend's REST API, built on the official Rust SDK crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
 
 - Send: `POST /emails` with `{ from, to, subject, html, text? }`. Returns `{ id }`.
 - List received: `GET /emails/receiving?limit=100&after=<cursor>`, newest first. Responses use cursor pagination with `object`, `has_more`, and `data`; the next page passes `after=<last id>`. An optional `to` filter takes up to 20 comma-separated addresses and matches exactly and case-sensitively. The app fetches without that filter and matches case-insensitively client-side, because minted addresses are stored lowercase and a match must ignore the sender's casing.
@@ -147,6 +147,7 @@ The API key and the domain are entered on the first-run setup screen and stored 
 | Other HTTP 403 | `unauthorized` |
 | HTTP 429 | `rate_limited` |
 | HTTP 5xx | `server_error` |
+| HTTP 408 | `network_error` |
 | Timeout or connection failure | `network_error` |
 | Unknown or deleted `account_id` on send | `account_not_found` |
 | Send when the API key or domain is not configured in `config` | `not_configured` |
@@ -162,8 +163,10 @@ Besides the send errors above, commands share a small set of codes:
 - `database_error`: a SQLite read or write failed.
 - `config_error`: a config write failed.
 - `migration_error`: a migration failed at startup; the app reports it and does not start the poll task.
+- `message_not_found`: `get_message`, `mark_read`, or `delete_message` was called with an id that is not in the database.
+- `invalid_theme`: `set_theme` was called with a value other than system, light, or dark.
 
-Every command returns `Result<T, CmdError>` and uses `database_error` or `config_error` on failure, and `add_account` also uses `mint_collision`.
+Every command returns `Result<T, CmdError>` and uses `database_error` or `config_error` on failure. `add_account` also uses `mint_collision`, `delete_account` and `send_email` use `account_not_found` for an unknown id, the message commands use `message_not_found`, and `set_theme` uses `invalid_theme`.
 
 ### Wire shapes
 

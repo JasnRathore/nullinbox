@@ -61,7 +61,7 @@ Prerequisites:
 
 ### First build
 
-In development, the Rust process reads `RESEND_KEY` and `DOMAIN` from the environment (a local `.env`) and uses them as an override, so you can run without the onboarding step. In production, the first-run onboarding screen collects and stores both. Keep `.env` out of version control; never commit the key.
+In development, the Rust process loads a local `.env` at startup (through the `dotenvy` crate, called from `lib.rs`) and reads `RESEND_KEY` and `DOMAIN` from the environment, using them as an override so you can run without the onboarding step. In production, the first-run onboarding screen collects and stores both. Keep `.env` out of version control; never commit the key.
 
 ```sh
 npm install
