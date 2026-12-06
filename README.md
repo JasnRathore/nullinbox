@@ -1,10 +1,10 @@
 # nullinbox
 
-nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 desktop app. You add multiple accounts and switch between them. Adding an account mints a brand-new working email address on a domain you own, for example `jazz-hornet-42@yourdomain.com`. That address can send and receive. All email plumbing runs through the Resend API.
+nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 desktop app. You add multiple accounts and switch between them. Adding an account mints a brand-new working email address on a domain you own, for example `jazz-hornet-42@example.com`. That address can send and receive. All email plumbing runs through the Resend API.
 
 ## Features
 
-- Add accounts. Each account mints a fresh address: a random word-pair plus a number, for example `jazz-hornet-42@yourdomain.com`. Minting is local, so no provisioning call is needed.
+- Add accounts. Each account mints a fresh address: a random word-pair plus a number, for example `jazz-hornet-42@example.com`. Minting is local, so no provisioning call is needed.
 - Account switcher sidebar.
 - Mail list, newest first.
 - Reading view. Reading opens as a separate view.
@@ -16,7 +16,7 @@ nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 des
 - HTML bodies are sanitized. Scripts are stripped, and remote images are blocked by default. Plain text is shown as a fallback.
 - Attachment metadata only: filename, content type, disposition, size, and content-id. Raw attachment bytes stay out of the app.
 
-Resend free-tier limits are version-dependent. Check the current values at https://resend.com/pricing. At the time of writing, they are 3,000 emails per month and 100 per day, sent and received counted together, up to 3 domains, and 10 requests per second, with 30-day data retention on all plans.
+Resend's limits and data retention change over time, so treat any numbers here as non-authoritative and check the current values at https://resend.com/pricing before release. As of the last check, the free tier was 3,000 emails per month and 100 per day, sent and received counted together, up to 3 domains, and 10 requests per second, with 30-day retention on all plans.
 
 ## Future work
 

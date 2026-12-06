@@ -125,7 +125,7 @@ interface AttachmentMeta {
 ### Field mapping
 
 - `Account` maps to `accounts`. `id` maps to `id`, `address` to `address`, `name` to `name`, and `createdAt` to `created_at`. All `accounts` fields are non-null.
-- `MessageSummary` maps to `messages`. `accountId` maps to `account_id`, `fromAddress` to `from_address`, `subject` to `subject`, `receivedAt` to `received_at`, and `isRead` to `is_read`. The database stores `is_read` as 0 or 1. `hasAttachments` is a computed field: the backend sets it from the presence of rows in `attachments` for the message. `subject` is nullable; `accountId`, `fromAddress`, `receivedAt`, and `isRead` are non-null.
+- `MessageSummary` maps to `messages`. `accountId` maps to `account_id`, `fromAddress` to `from_address`, `subject` to `subject`, `receivedAt` to `received_at`, and `isRead` to `is_read`. The database stores `is_read` as 0 or 1. `hasAttachments` is derived from the presence of rows in `attachments` for the message. `subject` is nullable; `accountId`, `fromAddress`, `receivedAt`, and `isRead` are non-null.
 - `MessageFull` extends `MessageSummary` with the rest of `messages`: `toAddress` maps to the matched `to_address`, `recipients` to the JSON `recipients` column, `cc` to `cc`, `bcc` to `bcc`, `bodyText` to `body_text`, and `bodyHtml` to `body_html`. `cc`, `bcc`, `bodyText`, and `bodyHtml` are nullable; `toAddress` is non-null. `attachments` holds the message's rows in `attachments`.
 - `AttachmentMeta` maps to `attachments`. `filename` maps to `filename`, `contentType` to `content_type`, `contentDisposition` to `content_disposition`, `contentId` to `content_id`, and `size` to `size`. `filename` is non-null; `contentType`, `contentDisposition`, `contentId`, and `size` are nullable.
 
@@ -160,12 +160,12 @@ Optional fields never invalidate the message. A malformed optional value is stor
 
 - `subject`, `text`, `html`, `message_id`: stored only when they are strings.
 - `cc`, `bcc`: stored only when they are arrays of non-empty strings, joined with commas. An empty array, a non-array, an array with a non-string entry, or an array of only empty strings stores `NULL`.
-- `headers`: stored only when it is a JSON object, otherwise `NULL`.
+- `headers`: a JSON object that maps header names to values. It is stored only when it is a JSON object, otherwise `NULL`.
 - `attachments`: treated as empty when it is not an array. Each attachment needs a non-empty `id` and a non-empty `filename`, or it is skipped and logged. `content_type`, `content_disposition`, and `content_id` are stored only when they are strings, and `size` only when it is a non-negative integer, otherwise the field is `NULL`.
 
 ## Storage notes
 
-- Bodies: `body_text` holds the plain-text body. `body_html` holds the sanitized HTML body, sanitized with the `ammonia` crate before storage. The allowlist keeps text structure (paragraphs, line breaks, lists, headings, emphasis, blockquotes, links, and basic tables) and strips `script`, `style`, `iframe`, event-handler attributes, and all inline `style` attributes. Remote images are blocked: `<img>`, `<picture>`, and `<source>` elements are removed, and every `src`, `srcset`, `poster`, and CSS `url()` is rejected. Links are kept only for `http`, `https`, and `mailto` URLs and get `rel="noopener noreferrer"`; any other scheme is stripped. Malformed HTML is repaired by the parser before sanitizing. Plain text is shown as fallback.
+- Bodies: `body_text` holds the plain-text body. `body_html` holds the sanitized HTML body, sanitized with the `ammonia` crate in `mail.rs` before the insert. The allowlist keeps text structure (paragraphs, line breaks, lists, headings, emphasis, strikethrough, blockquotes, links, and basic tables) and strips `script`, `style`, `iframe`, event-handler attributes, and all inline `style` attributes. Remote images are blocked: `<img>`, `<picture>`, and `<source>` elements are removed, and every `src`, `srcset`, `poster`, and CSS `url()` is rejected. Links are kept only for `http`, `https`, and `mailto` URLs and get `rel="noopener noreferrer"`; any other scheme is stripped. Malformed HTML is repaired by the parser before sanitizing. Plain text is shown as fallback.
 - Attachments: v1 stores metadata only (`filename`, `content_type`, `content_disposition`, `content_id`, `size`). There is no download and no preview. Raw attachment bytes stay out of the app.
 - Timestamps: `created_at`, `received_at`, and `applied_at` are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 - Read state: `is_read` defaults to 0, so a stored message starts unread. Opening a message sets it to 1.

@@ -4,7 +4,7 @@ nullinbox is a desktop email client that sends and receives mail through the Res
 
 ## 1. Create a Resend account and get an API key
 
-Sign up for a Resend account at resend.com. Create an API key from the dashboard. Create the key with the Full access scope (`full_access`) so the app can both send mail and read received mail. A Sending access key (`sending_access`) is send-only and is rejected when the app lists received mail, and the setup screen shows an error. After setup, verify receive access by sending a test message to a minted address and confirming it appears within 30 seconds; if it does not, the key lacks receive permission or the domain is not verified. Resend API keys start with `re_...`. Keep the key private.
+Sign up for a Resend account at resend.com. Create an API key from the dashboard. Create the key with the Full access scope (`full_access`) so the app can both send mail and read received mail. A Sending access key (`sending_access`) is send-only. It is rejected when the app lists received mail, and the setup screen shows an error. After setup, verify receive access by sending a test message to a minted address and confirming it appears within 30 seconds; if it does not, the key lacks receive permission or the domain is not verified. Resend API keys start with `re_...`. Keep the key private.
 
 ## 2. Verify the domain
 
@@ -38,7 +38,7 @@ The Resend free tier has these limits:
 - 10 requests per second.
 - 30-day data retention on all plans.
 
-Source: Resend pricing and docs at https://resend.com/pricing (accessed December 2026). These limits can change, so verify them before release and re-check on each release.
+Source: Resend pricing and docs at https://resend.com/pricing (accessed December 2026). These values are non-authoritative and can change, so verify them against current Resend billing documentation before release.
 
 ## 6. Security
 
@@ -56,7 +56,7 @@ Test mail arriving but dropped: the filter compares recipients case-insensitivel
 
 Hitting the daily quota: the 100-per-day limit counts sent and received mail together. A burst of test mail can use it up.
 
-API key rejected: HTTP 401 means the key is missing, invalid, or restricted to sending. HTTP 403 means the request was rejected, for example a missing User-Agent header or an unverified domain. Re-enter the key on the setup screen, or check the domain.
+API key rejected: HTTP 401 means authentication is missing or invalid. HTTP 403 means the request was rejected, for example a missing User-Agent header, insufficient scope, or an unverified domain. A restricted key or an unverified domain parks polling in NeedsAttention. Re-enter the key on the setup screen, or check the domain.
 
 Restricted or sending-only key: such a key fails when the app reads received mail. Use a Full access key on the setup screen.
 

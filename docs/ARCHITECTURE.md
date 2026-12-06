@@ -2,7 +2,7 @@
 
 nullinbox is a Tauri 2 desktop email client. All email plumbing runs in Rust inside the Tauri process. There is no Node runtime, no second process, no webhook, and no public URL. The React 19 frontend runs in the embedded webview.
 
-The Rust backend owns the Resend API key, the SQLite database, and every network call. The frontend only renders UI and calls the backend through typed Tauri commands.
+The Rust backend owns the Resend API key, the SQLite database handle, and every network call. The frontend only renders UI and calls the backend through typed Tauri commands.
 
 ## Single-process model
 
@@ -25,7 +25,7 @@ All backend modules live under `src-tauri/src`. Each line gives the module's res
 - `mail.rs`: polling inbound (list received emails, store new ones), list/get/mark-read/delete messages. Owns message rows and the foreign-mail filter.
 - `send.rs`: compose + send via Resend. Owns outbound sending.
 - `poll.rs`: background task: every 30 s, calls `mail.rs` to fetch and store new inbound mail, then emits a refresh event to the frontend. Owns the poll loop and only talks to `mail.rs`.
-- `resend.rs`: the Resend API client, built on the official Rust SDK, crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). Sends mail and reads received mail. Owns the wire format and has no state.
+- `resend.rs`: the Resend API client, built on the official Rust SDK, crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). Sends mail with `POST /emails` and reads received mail with `GET /emails/receiving`. Owns the wire format and has no state.
 
 See [DATA_MODEL.md](./DATA_MODEL.md) for the schema and the shared types, and [STATES.md](./STATES.md) for the state machines.
 
@@ -128,7 +128,7 @@ The schema and the TypeScript types shared with the frontend are in [DATA_MODEL.
 `resend.rs` is a thin client over Resend's REST API, built on the official Rust SDK crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
 
 - Send: `POST /emails` with `{ from, to, subject, html, text? }`. Returns `{ id }`.
-- List received: `GET /emails/receiving?limit=100&after=<cursor>`, newest first. Responses use cursor pagination with `object`, `has_more`, and `data`; the next page passes `after=<last id>`. An optional `to` filter takes up to 20 comma-separated addresses and matches exactly and case-sensitively; v1 fetches and filters client-side instead.
+- List received: `GET /emails/receiving?limit=100&after=<cursor>`, newest first. Responses use cursor pagination with `object`, `has_more`, and `data`; the next page passes `after=<last id>`. An optional `to` filter takes up to 20 comma-separated addresses and matches exactly and case-sensitively. The app fetches without that filter and matches case-insensitively client-side, because minted addresses are stored lowercase and a match must ignore the sender's casing.
 - Retrieve one: `GET /emails/receiving/{id}` for the body, headers, and attachments.
 - Attachments: `GET /emails/receiving/{id}/attachments/{attachment_id}` returns a metadata record whose `download_url` is valid for one hour (not fetched in v1).
 - Errors: a non-2xx response returns a JSON error body such as `{ "statusCode": 422, "name": "validation_error", "message": "..." }`. The client surfaces the HTTP status and maps it to the retry classes described in the polling section.
