@@ -1,0 +1,195 @@
+# nullinbox: product design
+
+This document records the design tree for nullinbox. It lists every settled decision and the reasoning behind each one, plus the experience-first principle, the core loop, and what stays out of v1.
+
+Back to the [project overview](../README.md).
+
+## The experience-first principle
+
+nullinbox ships less and ships better. Every feature must serve the core loop or get out of the way. A feature earns its place by naming the user need it serves. If a feature does not serve the core loop, it is out of scope for v1.
+
+## The core loop
+
+The central workflow is switch account, read mail, send mail. Everything else in the app exists to make that loop fast and reliable.
+
+1. Switch account: the sidebar lists the user's minted addresses. One click selects an account.
+2. Read mail: the mail list shows the selected account's mail, newest first. Opening a message marks it read and shows it in the reading view.
+3. Send mail: compose opens as a dialog over the reading surface. Sending returns the user to the reading loop.
+
+## The design tree
+
+Each decision is a settled choice. The why is written in plain language.
+
+### 1. Form factor: Tauri 2 desktop app
+
+The app is a Tauri 2 desktop app using the existing scaffold: React 19, Vite, Rust, identifier `com.jasn.nullinbox`, window title "nullinbox".
+
+Why: a desktop app owns its data and its polling loop, so mail arrives without the user opening a browser tab. The scaffold already exists, so no platform choice is needed at the start.
+
+### 2. "Add account creates a new email" means a minted address
+
+Adding an account mints a fresh address on a domain the user owns, for example `jazz-hornet-42@yourdomain.com`. The address can both send and receive. Minting is local: two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) supply one word of each, plus an integer 1..=999, all chosen with a CSPRNG; the local part is `adjective-noun-number`, and the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again. No provisioning API call is needed.
+
+Why: the core promise of nullinbox is that a new identity costs one click. Local minting means the address exists instantly, and it works immediately because Resend accepts mail for any address at a verified domain.
+
+### 3. Backend: all Rust inside the Tauri process
+
+The backend is Rust inside the Tauri process. There is no Node, no second process, and no public webhook URL. The Resend API key lives only in the Rust process, never in the browser or JS frontend.
+
+Why: the API key is a secret. Keeping it in the Rust process, the desktop equivalent of a server side, is the simplest way to keep it out of the frontend.
+
+### 4. Storage: SQLite via rusqlite
+
+All data lives in SQLite through `rusqlite`, inside the Tauri process.
+
+Why: a single local file needs no database server and no network. It matches the desktop form factor and keeps every byte on the user's machine.
+
+### 5. Domain: the root domain the user owns
+
+The app asks for the root domain the user owns. The app trims whitespace, strips one trailing dot, lowercases the domain, and validates it as a DNS name: at least one dot, each label 1 to 63 characters of letters, digits, or hyphens, no label starting or ending with a hyphen, no empty labels, and a total length of at most 253 characters. Internationalized names must be given in ASCII punycode; non-ASCII input is rejected with an error. DNS records are set in the Resend dashboard, outside the app. The caveat: putting Resend's MX record at the root routes all mail for that domain through Resend and replaces any existing mailbox there.
+
+Why: Resend verifies a domain the user owns and then accepts mail for any address on it. The user should pick a domain reserved for nullinbox, and the setup flow must say so.
+
+### 6. Minted address style: random word-pair plus number
+
+Minted addresses look like `jazz-hornet-42@domain`. They are human-readable, collision-safe, and never require the user to invent an alias. Minting picks one adjective, one noun, and an integer 1..=999 from two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) with a CSPRNG, forming the local part `adjective-noun-number`; the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again.
+
+Why: a person has to read and share these addresses. Word pairs are easy to say and type, and the number removes collisions.
+
+### 7. Receiving model: polling every 30 seconds
+
+A background Rust task polls Resend's receiving API every 30 seconds. No webhooks, no tunnels.
+
+Why: polling is simple and well within Resend's limits. It needs no public URL and no extra infrastructure to host.
+
+### 8. v1 scope: core only
+
+v1 ships the account switcher sidebar, mail list, reading view, compose and send, mark read, delete, multiple accounts, and dark plus light mode. Reply/forward, search, attachments download, folders, and drafts are out of scope.
+
+Why: the core loop works with a small surface. A small surface is easier to build, easier to test, and easier to get right.
+
+### 9. Layout: two panes, reading as a separate view
+
+The sidebar holds accounts and the mail list in one column. Reading opens as a separate view. There is no persistent three-pane layout.
+
+Why: a third persistent pane crowds small windows and steals attention. A dedicated reading view keeps the message the focus, and the sidebar stays one click away.
+
+### 10. Foreign mail: dropped silently
+
+The domain's MX route catches mail for any address at the domain. The app only stores and shows messages addressed to addresses it minted. Everything else is dropped silently.
+
+Why: the user should never see mail meant for someone else. Silent drops keep the mail list honest and private without exposing foreign mail.
+
+### 11. Delete semantics: permanent delete with confirmation
+
+Deleting a message or an account is permanent and asks for confirmation. There is no trash folder in v1.
+
+Why: a trash folder adds state and moves the loop further from the user. Permanent delete with a confirm dialog is simple and predictable, and the dialog is the safeguard against mistakes.
+
+### 12. Attachments: metadata only in v1
+
+v1 stores filename, content type, content disposition, size, and content-id. There is no download and no preview. Raw attachment bytes stay out of the app. Downloading or rendering attachment contents is intentionally out of scope for v1; the metadata is enough to show that a message carries a file.
+
+Why: metadata arrives with the email at no extra cost, and it tells the user a message carries a file. Fetching and storing raw bytes adds storage and security surface that v1 does not need.
+
+### 13. HTML rendering: sanitized, remote images blocked
+
+Email HTML is sanitized, scripts are stripped, and remote images are blocked by default. Plain text is the fallback.
+
+Why: email HTML is untrusted input. Sanitizing and blocking remote content protects the user from scripts and from leaks through image requests.
+
+### 14. Theme: follows the OS with a persisted override
+
+The app follows `prefers-color-scheme` by default. The user can override with system, light, or dark, and the choice persists in the `config` table.
+
+Why: matching the OS feels native, and the override gives the user control for low light, projectors, or preference. Persisting it means the choice survives restarts.
+
+### 15. UI stack: React 19, Tailwind, shadcn/ui, coolicons
+
+The UI uses the scaffolded React 19, Tailwind CSS, shadcn/ui components, and coolicons icons.
+
+Why: the stack is already in the scaffold, is consistent, and produces clean components quickly. Reusing it avoids a new dependency debate.
+
+### 16. First-run setup screen
+
+A first-run setup screen asks for the Resend API key and the domain, then stores them in the app config.
+
+Why: the app needs a key and a domain before it can send or receive. One screen at first run gets the user to a working mail list with the least friction.
+
+## User flows
+
+This section walks the core flows and names the user need each feature serves.
+
+### First-run setup
+
+On first launch the app shows the setup screen. It asks for the Resend API key and the domain, stores them in the config, and the app becomes ready.
+
+User need: get to a working mail list with the least friction. Decision: 16.
+
+### Account switcher sidebar
+
+The sidebar lists the user's minted addresses. One click switches the mail list to that account. The account menu offers add account and delete account.
+
+User need: keep separate mail flows for each minted address without logging in or out. Decision: 8, 9.
+
+### Adding an account mints an address
+
+Add account creates a fresh word-pair address on the user's domain, for example `jazz-hornet-42@domain`. It can send and receive once the domain is verified and its DNS records have propagated.
+
+User need: a new private identity at the cost of one click, with nothing to invent. Decision: 2, 6.
+
+### Mail list
+
+The selected account's messages appear newest first with sender, subject, and read state.
+
+User need: know what arrived and scan it quickly. Decision: 8.
+
+### Reading as a separate view
+
+Opening a message marks it read and shows it in the reading view. The view renders sanitized HTML with remote images blocked, and plain text as fallback.
+
+User need: focused reading of untrusted mail without risk. Decision: 9, 13.
+
+### Compose and send
+
+Compose opens as a dialog. The user picks the sending account, writes a subject and body, and sends through Resend.
+
+User need: send a fresh message from a minted address. Decision: 8, 16.
+
+### Mark read and delete
+
+Messages can be marked read or unread. Deleting a message is permanent and asks for confirmation. Deleting an account is permanent too and removes its messages.
+
+User need: keep the mail list tidy and predictable, with a safeguard against mistakes. Decision: 8, 11.
+
+### Theme
+
+The app follows the OS theme. The override menu offers system, light, and dark, and the choice persists.
+
+User need: comfortable reading in any light, matching the machine or overriding it. Decision: 14.
+
+### Attachments
+
+Messages with attachments show metadata only: filename, content type, content disposition, and size.
+
+User need: know a message carries a file, even though downloading is out of scope. Decision: 12.
+
+### Foreign mail
+
+Mail addressed to anything but the user's minted addresses is dropped silently.
+
+User need: only ever see mail meant for the user. Decision: 10.
+
+## Out of scope for v1
+
+These are explicitly not in v1. They are future work, not missing features.
+
+- Reply and forward: a reply needs quoting and in-reply-to semantics on top of send. A fresh message covers the core loop, so reply and forward can wait.
+- Search: search needs indexing and a query surface. The newest-first mail list covers the v1 reading loop.
+- Attachments download: raw bytes are fetched separately with short-lived URLs and add storage and security surface. v1 shows metadata only.
+- Folders: folders add hierarchy and move operations. Delete is the only organizational tool v1 needs.
+- Drafts: drafts persist half-written mail. Compose and send in one step keeps the loop tight, so drafts can wait.
+
+## Future work
+
+The out-of-scope list above is the future work. Nothing else is invented here. Every behavior in this document traces to one of the 16 decisions or to a Resend fact.

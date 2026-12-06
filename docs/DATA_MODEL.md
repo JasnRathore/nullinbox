@@ -1,0 +1,171 @@
+# nullinbox data model
+
+This document describes how nullinbox stores data. It covers the SQLite schema and the TypeScript types shared with the frontend.
+
+nullinbox stores everything in a single SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all storage; the frontend never touches the database directly. For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
+
+## SQLite schema
+
+`AppState` owns the database connection. `db.rs` owns connection setup and migrations. All timestamps are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`, matching the `strftime('%Y-%m-%dT%H:%M:%fZ','now')` defaults in the schema below. The inbound `received_at` comes from Resend's `created_at`, converted to this format in Rust. `db.rs` sets `PRAGMA foreign_keys = ON` on the connection at startup; the cascade deletes below depend on it. The exact schema is:
+
+```sql
+CREATE TABLE config (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- keys: api_key, domain, theme ("system" | "light" | "dark")
+
+CREATE TABLE accounts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  address    TEXT NOT NULL UNIQUE,
+  name       TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE messages (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  resend_email_id TEXT NOT NULL UNIQUE,
+  from_address    TEXT NOT NULL,
+  to_address      TEXT NOT NULL,
+  recipients      TEXT NOT NULL DEFAULT '[]',   -- JSON array of the original recipient addresses
+  cc              TEXT,
+  bcc             TEXT,
+  subject         TEXT,
+  body_text       TEXT,
+  body_html       TEXT,
+  message_id      TEXT,
+  headers         TEXT,            -- JSON
+  received_at     TEXT NOT NULL,
+  is_read         INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE attachments (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id   INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  filename     TEXT NOT NULL,
+  content_type TEXT,
+  content_disposition TEXT,
+  content_id   TEXT,
+  size         INTEGER
+);
+
+CREATE INDEX idx_messages_account ON messages(account_id);
+CREATE INDEX idx_messages_received ON messages(received_at DESC);
+
+CREATE TABLE schema_migrations (
+  version    INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+```
+
+### Tables
+
+- `config`: a key-value store for app settings. `config.rs` owns it. It holds the Resend API key, the domain, and the theme.
+- `accounts`: the minted addresses. `accounts.rs` owns it. Each row is one address such as `jazz-hornet-42@domain.com`. `name` is derived from the address: the local part title-cased, such as `Jazz Hornet 42` for `jazz-hornet-42@domain.com`. Deleting an account cascades to its messages.
+- `messages`: inbound mail. `mail.rs` owns it. Each row is one received message addressed to a minted account.
+- `attachments`: metadata for message attachments. `mail.rs` owns it. Rows link to a message and cascade on delete.
+
+### Indexes
+
+- `idx_messages_account` on `messages(account_id)` speeds up listing the messages for one account.
+- `idx_messages_received` on `messages(received_at DESC)` speeds up newest-first listing.
+
+### Migrations
+
+At startup, `db.rs` runs one transaction: it creates `schema_migrations` if absent, reads the highest recorded `version`, and applies each pending migration in ascending order, inserting a row with that `version` for each. If any step fails, the transaction rolls back, the app reports the error, and it does not start the poll task. Migration 1 creates `config`, `accounts`, `messages`, `attachments`, the two indexes, and inserts the `version = 1` row. `db.rs` creates `schema_migrations` before migration 1 runs, so it is not part of migration 1.
+
+## Foreign-mail rule
+
+The domain MX route catches mail for any address at the domain. A received email can carry several recipients in its `to` array. The app lowercases and trims each recipient for comparison only; stored addresses keep their original casing. It stores the message if any recipient matches an address in `accounts`. When several recipients match different accounts, the message is assigned to the first matching account in the order Resend returns the recipients (first-match tie-break). The matched address is stored in `to_address`, the full original recipient list is stored in `recipients` as JSON, and the matching account is stored in `account_id`. Everything that matches no account is dropped silently.
+
+## Frontend types
+
+The frontend and the backend share these types. The schema above is the boundary: the Rust commands return these shapes and the frontend consumes them. The exact types are:
+
+```ts
+type Theme = "system" | "light" | "dark";
+
+interface Account {
+  id: number;
+  address: string;      // e.g. "jazz-hornet-42@domain.com"
+  name: string;
+  createdAt: string;    // ISO
+}
+
+interface MessageSummary {
+  id: number;
+  accountId: number;
+  fromAddress: string;
+  subject: string | null;
+  receivedAt: string;   // ISO
+  isRead: boolean;
+  hasAttachments: boolean;
+}
+
+interface MessageFull extends MessageSummary {
+  toAddress: string;
+  recipients: string[];
+  cc: string | null;
+  bcc: string | null;
+  bodyText: string | null;
+  bodyHtml: string | null;
+  attachments: AttachmentMeta[];
+}
+
+interface AttachmentMeta {
+  filename: string;
+  contentType: string | null;
+  contentDisposition: string | null;
+  contentId: string | null;
+  size: number | null;  // bytes
+}
+```
+
+### Field mapping
+
+- `Account` maps to `accounts`. `id` maps to `id`, `address` to `address`, `name` to `name`, and `createdAt` to `created_at`. All `accounts` fields are non-null.
+- `MessageSummary` maps to `messages`. `accountId` maps to `account_id`, `fromAddress` to `from_address`, `subject` to `subject`, `receivedAt` to `received_at`, and `isRead` to `is_read`. The database stores `is_read` as 0 or 1. `hasAttachments` is a computed field: the backend sets it from the presence of rows in `attachments` for the message. `subject` is nullable; `accountId`, `fromAddress`, `receivedAt`, and `isRead` are non-null.
+- `MessageFull` extends `MessageSummary` with the rest of `messages`: `toAddress` maps to the matched `to_address`, `recipients` to the JSON `recipients` column, `cc` to `cc`, `bcc` to `bcc`, `bodyText` to `body_text`, and `bodyHtml` to `body_html`. `cc`, `bcc`, `bodyText`, and `bodyHtml` are nullable; `toAddress` is non-null. `attachments` holds the message's rows in `attachments`.
+- `AttachmentMeta` maps to `attachments`. `filename` maps to `filename`, `contentType` to `content_type`, `contentDisposition` to `content_disposition`, `contentId` to `content_id`, and `size` to `size`. `filename` is non-null; `contentType`, `contentDisposition`, `contentId`, and `size` are nullable.
+
+Timestamps (`created_at`, `received_at`, and `applied_at`) are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
+
+The schema also stores `resend_email_id`, `message_id`, and `headers` on `messages`. These back the Resend integration and are not exposed in the frontend types.
+
+The Rust command structs serialize with `#[serde(rename_all = "camelCase")]` to match the TypeScript field names, and they emit timestamps as validated ISO 8601 UTC strings.
+
+### Resend to SQLite mapping
+
+An inbound Resend email maps to the `messages` row as follows. A missing optional field is stored as `NULL`. The fields `id`, `from`, `to`, and `created_at` are required: a received email that omits any of them is skipped and logged, because the row cannot be created without it. Before storing, `mail.rs` validates the required fields: `id` is non-empty, `from` contains `@`, `to` is a non-empty array whose entries contain `@`, and `created_at` parses as ISO 8601. An object that fails validation is skipped and logged with the Resend `id` when present, the failing field, and the reason. An attachment without an `id` is skipped and logged on its own. `recipients` is always a JSON array and defaults to `[]`.
+
+- `id` (the receive object's identifier) maps to `resend_email_id`
+- `from` maps to `from_address`
+- `to` (an array) maps to the matched address in `to_address` and the full list in `recipients`
+- `cc` (an array) maps to `cc`, comma-joined
+- `bcc` (an array) maps to `bcc`, comma-joined
+- `subject` maps to `subject`
+- `text` maps to `body_text`
+- `html` maps to `body_html`, sanitized before storage
+- `message_id` maps to `message_id`
+- `headers` maps to `headers`, as JSON
+- `created_at` maps to `received_at`, converted to ISO 8601 UTC
+- `attachments[]` maps to one row per attachment in `attachments`. Each entry provides `id`, `filename`, `content_type`, `content_disposition`, `content_id`, and `size`.
+
+### Field validation
+
+Required fields must be present and well formed, or the message is skipped and logged: `id` a non-empty string, `from` a string containing `@`, `to` a non-empty array of strings that contain `@`, and `created_at` a string that parses as ISO 8601.
+
+Optional fields never invalidate the message. A malformed optional value is stored as `NULL` and logged, and the message is still inserted:
+
+- `subject`, `text`, `html`, `message_id`: stored only when they are strings.
+- `cc`, `bcc`: stored only when they are arrays of non-empty strings, joined with commas. An empty array, a non-array, an array with a non-string entry, or an array of only empty strings stores `NULL`.
+- `headers`: stored only when it is a JSON object, otherwise `NULL`.
+- `attachments`: treated as empty when it is not an array. Each attachment needs a non-empty `id` and a non-empty `filename`, or it is skipped and logged. `content_type`, `content_disposition`, and `content_id` are stored only when they are strings, and `size` only when it is a non-negative integer, otherwise the field is `NULL`.
+
+## Storage notes
+
+- Bodies: `body_text` holds the plain-text body. `body_html` holds the sanitized HTML body, sanitized with the `ammonia` crate before storage. The allowlist keeps text structure (paragraphs, line breaks, lists, headings, emphasis, blockquotes, links, and basic tables) and strips `script`, `style`, `iframe`, event-handler attributes, and all inline `style` attributes. Remote images are blocked: `<img>`, `<picture>`, and `<source>` elements are removed, and every `src`, `srcset`, `poster`, and CSS `url()` is rejected. Links are kept only for `http`, `https`, and `mailto` URLs and get `rel="noopener noreferrer"`; any other scheme is stripped. Malformed HTML is repaired by the parser before sanitizing. Plain text is shown as fallback.
+- Attachments: v1 stores metadata only (`filename`, `content_type`, `content_disposition`, `content_id`, `size`). There is no download and no preview. Raw attachment bytes stay out of the app.
+- Timestamps: `created_at`, `received_at`, and `applied_at` are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
+- Read state: `is_read` defaults to 0, so a stored message starts unread. Opening a message sets it to 1.
