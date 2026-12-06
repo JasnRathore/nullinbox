@@ -99,7 +99,7 @@ The `Account`, `MessageSummary`, and `MessageFull` types are defined in [DATA_MO
 
 ## Polling loop
 
-`lib.rs` spawns the poll task at startup. The loop runs every 30 seconds. Each cycle requests `GET /emails/receiving?limit=100`, newest first, then follows the `has_more` flag by passing `after=<last id>` until `has_more` is false. It also stops early on a page whose every message id is already stored locally. The poll relies on the unique `resend_email_id` insert for idempotency.
+`lib.rs` spawns the poll task at startup. The loop runs every 30 seconds. Each cycle requests `GET /emails/receiving?limit=100`, newest first, then follows the `has_more` flag by passing `after=<last id>` until `has_more` is false. It also stops early on a page whose every message id is already stored locally. Foreign-mail ids are not stored, so the early stop only applies to pages whose ids are all minted messages. The app still stops after the first page that contains only already-stored minted ids, and it never tight-loops; a domain that receives a lot of foreign mail may warrant a stored seen-id set in a later version. The poll relies on the unique `resend_email_id` insert for idempotency.
 
 1. `poll.rs` calls `mail.rs` to list received emails from Resend.
 2. `mail.rs` inspects every recipient in each message's `to` array, lowercased and trimmed, and keeps the message only if some recipient matches a minted account. When several recipients match different accounts, the account of the first matching recipient wins (first-match tie-break). Everything else is dropped silently. This is the foreign-mail rule, detailed in [DATA_MODEL.md](./DATA_MODEL.md).

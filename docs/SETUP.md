@@ -20,7 +20,7 @@ Any email to any address at the receiving domain is accepted and can be fetched.
 
 Root-domain caveat: an MX record at the root domain routes all mail for that domain through Resend. That replaces any existing mailbox at the domain.
 
-Escape hatch: put the MX record on a subdomain instead, such as `inbound.domain.com`. The rest of the domain keeps its existing mail routing. nullinbox mints addresses at the domain you enter in the app, so enter that subdomain as your domain.
+Escape hatch: put the MX record on a subdomain instead, such as `inbound.domain.com`. The rest of the domain keeps its existing mail routing. nullinbox mints addresses at the domain you enter in the app, so enter that subdomain as your domain. When you use a subdomain, verify that subdomain for sending (DKIM and SPF) and point its MX record at Resend too; sending and receiving on the subdomain are configured separately from the parent.
 
 ## 4. Run the app and enter your API key and domain
 

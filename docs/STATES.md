@@ -7,6 +7,7 @@ These are the states a user experiences in nullinbox. The app begins with first-
 ```mermaid
 stateDiagram-v2
   [*] --> Unconfigured
+  [*] --> Ready: env override fully configured
   Unconfigured --> SetupScreen
   SetupScreen --> Ready: setup saved
   Ready --> SetupScreen: edit settings (key/domain)
