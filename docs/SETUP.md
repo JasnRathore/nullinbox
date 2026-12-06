@@ -30,13 +30,7 @@ The app polls Resend every 30 seconds from a background Rust task. That is well 
 
 ## 5. Quotas and limits
 
-The Resend free tier has these limits:
-
-- 3,000 emails per month.
-- 100 emails per day, with sent and received counted together. Verify the current numbers at the pricing page.
-- 3 domains.
-- 10 requests per second.
-- 30-day data retention on all plans.
+Resend's sending, receiving, domain, request-rate, and retention limits change over time. Check the current values at https://resend.com/pricing before implementation and before release.
 
 Source: Resend pricing and docs at https://resend.com/pricing (accessed December 2026). These values are non-authoritative and can change, so verify them against current Resend billing documentation before release.
 

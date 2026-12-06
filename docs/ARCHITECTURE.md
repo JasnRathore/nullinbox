@@ -165,8 +165,10 @@ Besides the send errors above, commands share a small set of codes:
 - `migration_error`: a migration failed at startup; the app reports it and does not start the poll task.
 - `message_not_found`: `get_message`, `mark_read`, or `delete_message` was called with an id that is not in the database.
 - `invalid_theme`: `set_theme` was called with a value other than system, light, or dark.
+- `invalid_api_key`: `save_config` was called with a key that is empty, contains whitespace, or does not start with `re_`.
+- `invalid_domain`: `save_config` was called with a domain that fails the DNS-name validation.
 
-Every command returns `Result<T, CmdError>` and uses `database_error` or `config_error` on failure. `add_account` also uses `mint_collision`, `delete_account` and `send_email` use `account_not_found` for an unknown id, the message commands use `message_not_found`, and `set_theme` uses `invalid_theme`.
+Every command returns `Result<T, CmdError>` and uses `database_error` or `config_error` on failure. `add_account` also uses `mint_collision`, `delete_account` and `send_email` use `account_not_found` for an unknown id, the message commands use `message_not_found`, and `set_theme` uses `invalid_theme`. `CmdError` serializes to `{ code: string, message: string }`, so every command failure reaches the frontend as that object.
 
 ### Wire shapes
 

@@ -133,7 +133,7 @@ interface AttachmentMeta {
 
 Timestamps (`created_at`, `received_at`, and `applied_at`) are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 
-The schema also stores `resend_email_id`, `message_id`, and `headers` on `messages`. These back the Resend integration and are not exposed in the frontend types.
+The schema also stores `resend_email_id`, `message_id`, and `headers` on `messages`. These back the Resend integration and are not exposed in the frontend types. The poll loop that fills them is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The Rust command structs serialize with `#[serde(rename_all = "camelCase")]` to match the TypeScript field names, and they emit timestamps as validated ISO 8601 UTC strings.
 
@@ -161,7 +161,7 @@ Required fields must be present and well formed, or the message is skipped and l
 Optional fields never invalidate the message. A malformed optional value is stored as `NULL` and logged, and the message is still inserted:
 
 - `subject`, `text`, `html`, `message_id`: stored only when they are strings.
-- `cc`, `bcc`: stored only when they are arrays of non-empty strings, joined with commas. An empty array, a non-array, an array with a non-string entry, or an array of only empty strings stores `NULL`.
+- `cc`, `bcc`: stored only when they are arrays of strings. Empty and whitespace-only entries are removed, and the remaining entries are joined with commas. A non-array, an array with a non-string entry, or an array that becomes empty after filtering stores `NULL`.
 - `headers`: a JSON object that maps header names to values. It is stored only when it is a JSON object, otherwise `NULL`.
 - `attachments`: treated as empty when it is not an array. Each attachment needs a non-empty `id` and a non-empty `filename`, or it is skipped and logged. `content_type`, `content_disposition`, and `content_id` are stored only when they are strings, and `size` only when it is a non-negative integer, otherwise the field is `NULL`.
 
