@@ -12,6 +12,38 @@ pub enum ConfigSource {
     Sqlite,
 }
 
+/// The persisted appearance setting. `System` follows the OS, `Light` and
+/// `Dark` override it. See docs/DESIGN.md decision 14.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// Parse a stored or incoming theme value. Anything other than the three
+    /// documented values is rejected with `invalid_theme`.
+    pub fn parse(raw: &str) -> Result<Self, CmdError> {
+        match raw {
+            "system" => Ok(Theme::System),
+            "light" => Ok(Theme::Light),
+            "dark" => Ok(Theme::Dark),
+            other => Err(CmdError::invalid_theme(format!("unknown theme: {other}"))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+}
+
 /// The effective config. `stored_*` mirror the `config` table; `env_*` are set
 /// only when both `RESEND_KEY` and `DOMAIN` are present and valid. The effective
 /// values come from the environment when the override is active, else from the
@@ -22,6 +54,14 @@ pub struct Config {
     pub stored_domain: Option<String>,
     pub env_api_key: Option<String>,
     pub env_domain: Option<String>,
+    pub theme: Theme,
+}
+
+/// The payload of `get_settings`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: Theme,
 }
 
 impl Config {
@@ -64,12 +104,47 @@ pub struct SetupStatus {
 /// Build the effective config at startup: read the stored values from the
 /// `config` table, then layer the environment override on top.
 pub fn init_config(conn: &Connection) -> Result<Config, CmdError> {
+    let theme = read_value(conn, "theme")?
+        .as_deref()
+        .and_then(|raw| Theme::parse(raw).ok())
+        .unwrap_or_default();
     Ok(Config {
         stored_api_key: read_value(conn, "api_key")?,
         stored_domain: read_value(conn, "domain")?,
         env_api_key: validated_env_api_key(),
         env_domain: validated_env_domain(),
+        theme,
     })
+}
+
+/// Read the persisted appearance setting. Defaults to `system`.
+pub fn get_settings(state: &AppState) -> Result<Settings, CmdError> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| CmdError::database("config lock poisoned"))?;
+    Ok(Settings { theme: cfg.theme })
+}
+
+/// Validate and persist the appearance setting, then update the in-memory
+/// config. An unknown value is rejected with `invalid_theme`.
+pub fn set_theme(state: &AppState, raw: &str) -> Result<(), CmdError> {
+    let theme = Theme::parse(raw)?;
+
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| CmdError::database("database lock poisoned"))?;
+        write_value(&conn, "theme", theme.as_str())?;
+    }
+
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| CmdError::database("config lock poisoned"))?;
+    cfg.theme = theme;
+    Ok(())
 }
 
 pub fn setup_status(state: &AppState) -> Result<SetupStatus, CmdError> {
@@ -258,7 +333,54 @@ mod tests {
             stored_domain: None,
             env_api_key: None,
             env_domain: None,
+            theme: Theme::System,
         }
+    }
+
+    #[test]
+    fn theme_values_serialize_and_validate() {
+        assert_eq!(Theme::parse("system").unwrap(), Theme::System);
+        assert_eq!(Theme::parse("light").unwrap(), Theme::Light);
+        assert_eq!(Theme::parse("dark").unwrap(), Theme::Dark);
+
+        for invalid in ["", "sepia", "Dark", " auto "] {
+            let err = Theme::parse(invalid).unwrap_err();
+            assert_eq!(err.code, "invalid_theme", "value {invalid:?}");
+        }
+
+        assert_eq!(serde_json::to_string(&Theme::System).unwrap(), "\"system\"");
+        assert_eq!(serde_json::to_string(&Theme::Light).unwrap(), "\"light\"");
+        assert_eq!(serde_json::to_string(&Theme::Dark).unwrap(), "\"dark\"");
+    }
+
+    #[test]
+    fn theme_persists_and_survives_reload() {
+        let path = std::env::temp_dir().join(format!("nullinbox-theme-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::db::open(&path).unwrap();
+        let state = AppState::new(conn, empty_config());
+
+        // The default is system before anything is stored.
+        assert_eq!(get_settings(&state).unwrap().theme, Theme::System);
+        assert_eq!(read_value(&state.db.lock().unwrap(), "theme").unwrap(), None);
+
+        set_theme(&state, "dark").unwrap();
+        assert_eq!(get_settings(&state).unwrap().theme, Theme::Dark);
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(read_value(&conn, "theme").unwrap().as_deref(), Some("dark"));
+        }
+
+        // A fresh config load, as on restart, reads the stored value back.
+        let reloaded = init_config(&state.db.lock().unwrap()).unwrap();
+        assert_eq!(reloaded.theme, Theme::Dark);
+
+        // An unknown theme is rejected and leaves the stored value untouched.
+        let err = set_theme(&state, "sepia").unwrap_err();
+        assert_eq!(err.code, "invalid_theme");
+        assert_eq!(get_settings(&state).unwrap().theme, Theme::Dark);
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

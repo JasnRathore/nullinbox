@@ -37,6 +37,10 @@ impl CmdError {
     pub fn invalid_domain(message: impl Into<String>) -> Self {
         Self::new("invalid_domain", message)
     }
+
+    pub fn invalid_theme(message: impl Into<String>) -> Self {
+        Self::new("invalid_theme", message)
+    }
 }
 
 impl std::fmt::Display for CmdError {

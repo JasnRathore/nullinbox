@@ -5,7 +5,7 @@ mod state;
 
 use tauri::{Manager, State};
 
-use config::SetupStatus;
+use config::{Settings, SetupStatus};
 use error::CmdError;
 use state::AppState;
 
@@ -17,6 +17,16 @@ fn get_setup_status(state: State<'_, AppState>) -> Result<SetupStatus, CmdError>
 #[tauri::command]
 fn save_config(state: State<'_, AppState>, api_key: String, domain: String) -> Result<(), CmdError> {
     config::save_config(state.inner(), api_key, domain)
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Result<Settings, CmdError> {
+    config::get_settings(state.inner())
+}
+
+#[tauri::command]
+fn set_theme(state: State<'_, AppState>, theme: String) -> Result<(), CmdError> {
+    config::set_theme(state.inner(), &theme)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -35,7 +45,12 @@ pub fn run() {
             app.manage(AppState::new(conn, config));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_setup_status, save_config])
+        .invoke_handler(tauri::generate_handler![
+            get_setup_status,
+            save_config,
+            get_settings,
+            set_theme
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

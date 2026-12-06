@@ -2,5 +2,6 @@
 // bundled. Pass these to <Icon icon={...} /> from @iconify/react. Add to this
 // module as new icons are needed.
 export { default as mail } from "@iconify-icons/coolicons/mail";
+export { default as monitor } from "@iconify-icons/coolicons/monitor";
 export { default as moon } from "@iconify-icons/coolicons/moon";
 export { default as sun } from "@iconify-icons/coolicons/sun";

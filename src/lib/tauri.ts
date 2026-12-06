@@ -21,10 +21,24 @@ export interface SetupStatus {
   configSource: ConfigSource;
 }
 
+export type Theme = "system" | "light" | "dark";
+
+export interface Settings {
+  theme: Theme;
+}
+
 export function getSetupStatus(): Promise<SetupStatus> {
   return invoke<SetupStatus>("get_setup_status");
 }
 
 export function saveConfig(apiKey: string, domain: string): Promise<void> {
   return invoke<void>("save_config", { apiKey, domain });
+}
+
+export function getSettings(): Promise<Settings> {
+  return invoke<Settings>("get_settings");
+}
+
+export function setTheme(theme: Theme): Promise<void> {
+  return invoke<void>("set_theme", { theme });
 }
