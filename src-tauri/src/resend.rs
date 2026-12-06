@@ -89,7 +89,8 @@ pub async fn send_email(
 /// docs/ARCHITECTURE.md, "Polling loop", and docs/STATES.md, "Polling loop".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryClass {
-    /// HTTP 401 or 403: the key is bad or missing. Park in NeedsAttention.
+    /// HTTP 401 or 403, or a 400/422 whose message names the API key: the key
+    /// is bad or missing. Park in NeedsAttention.
     Auth,
     /// HTTP 408, 429, a 5xx, or a transport failure: retry on the next cycle.
     Transient,
@@ -127,17 +128,23 @@ impl FetchError {
         }
     }
 
-    /// Classify a non-2xx response from its status. See `RetryClass`.
+    /// Classify a non-2xx response from its status and message. See
+    /// `RetryClass`.
     fn from_status(status: u16, body: &str) -> Self {
+        let detail = error_detail(body);
         let class = match status {
             401 | 403 => RetryClass::Auth,
+            // Resend answers an invalid key on the receiving endpoint with
+            // HTTP 400 and "API key is invalid" (a missing key says "Missing
+            // API key"), not 401.
+            400 | 422 if detail.as_deref().is_some_and(mentions_api_key) => RetryClass::Auth,
             408 | 429 | 500..=599 => RetryClass::Transient,
             _ => RetryClass::Other,
         };
         Self {
             class,
             status: Some(status),
-            message: describe(status, error_detail(body).as_deref()),
+            message: describe(status, detail.as_deref()),
         }
     }
 }
@@ -305,6 +312,13 @@ fn describe(status: u16, detail: Option<&str>) -> String {
 fn is_domain_not_verified(message: &str) -> bool {
     let message = message.to_lowercase();
     message.contains("not verified") || (message.contains("domain") && message.contains("verif"))
+}
+
+/// Whether an error message names the API key, which marks a 400/422 as an
+/// auth failure rather than a bad request. Resend says "API key is invalid"
+/// and "Missing API key".
+fn mentions_api_key(message: &str) -> bool {
+    message.to_lowercase().contains("api key")
 }
 
 #[cfg(test)]
@@ -513,6 +527,33 @@ mod tests {
             let error = list_from(&server, &http, None).await.unwrap_err();
 
             assert_eq!(error.class, *expected, "HTTP {status}");
+            assert_eq!(error.status, Some(*status));
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_bad_key_messages_park_even_on_a_400_or_422() {
+        let cases: &[(u16, &str, RetryClass)] = &[
+            (
+                400,
+                r#"{"statusCode":400,"message":"API key is invalid","name":"validation_error"}"#,
+                RetryClass::Auth,
+            ),
+            (422, r#"{"message":"Missing API key"}"#, RetryClass::Auth),
+            (
+                400,
+                r#"{"message":"Invalid after cursor"}"#,
+                RetryClass::Other,
+            ),
+        ];
+
+        for (status, body, expected) in cases {
+            let server = MockServer::start(*status, body, None);
+            let http = client(Duration::from_secs(5));
+
+            let error = list_from(&server, &http, None).await.unwrap_err();
+
+            assert_eq!(error.class, *expected, "HTTP {status} body {body}");
             assert_eq!(error.status, Some(*status));
         }
     }

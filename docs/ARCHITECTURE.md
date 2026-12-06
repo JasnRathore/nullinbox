@@ -108,14 +108,14 @@ The `Account`, `MessageSummary`, and `MessageFull` types are defined in [DATA_MO
 
 `poll_now()` triggers the same loop manually from Settings. Polls are single-flight: a boolean flag in `AppState` guards the loop so only one poll runs at a time, a trigger during a running poll is coalesced into it, and the command returns immediately; the frontend still receives the `mail-refresh` event only when the in-flight poll finishes. The loop state machine is in [STATES.md](./STATES.md).
 
-Failures are classified. A network or DNS error, a timeout, an HTTP 5xx, an HTTP 429, or an HTTP 408 is transient: the loop logs it and retries on the next 30 s cycle without tight-looping. An HTTP 401 or 403 means the key is bad or missing: the loop emits an auth-error event and pauses in NeedsAttention until settings change. Any other 4xx, that is not 401 or 403, is logged and skipped for that cycle without pausing. The Polling, Retrying, and NeedsAttention states are in [STATES.md](./STATES.md). In short, a successful poll returns to Idle, a transient failure passes through Retrying, and a bad key parks in NeedsAttention. A boolean flag in `AppState` keeps the loop single-flight, so the transitions are safe.
+Failures are classified. A network or DNS error, a timeout, an HTTP 5xx, an HTTP 429, or an HTTP 408 is transient: the loop logs it and retries on the next 30 s cycle without tight-looping. An HTTP 401 or 403 means the key is bad or missing: the loop emits an auth-error event and pauses in NeedsAttention until settings change. Resend also reports an invalid or missing key on the receiving endpoint as HTTP 400 with "API key is invalid" or "Missing API key", so a 400 or 422 whose message names the API key is treated as an auth failure too. Any other 4xx is logged and skipped for that cycle without pausing. The Polling, Retrying, and NeedsAttention states are in [STATES.md](./STATES.md). In short, a successful poll returns to Idle, a transient failure passes through Retrying, and a bad key parks in NeedsAttention. A boolean flag in `AppState` keeps the loop single-flight, so the transitions are safe.
 
 ## Events
 
 The backend emits two Tauri events the frontend listens for.
 
 - `mail-refresh`, emitted after every completed poll, timer or manual. Payload: `{ accountId: number | null, newMessages: number }`. `newMessages` may be 0. `accountId` is the single account that changed when exactly one changed, and `null` when no messages were stored or more than one account changed. Account creation and deletion do not emit `mail-refresh`.
-- `poll-auth-error`, emitted when a poll gets a 401 or 403. Payload: `{ code: "invalid_api_key" | "forbidden", message: string }`. The frontend clears it when a later poll succeeds.
+- `poll-auth-error`, emitted when a poll fails with an auth error: a 401 or 403, or a 400/422 whose message names the API key. Payload: `{ code: "invalid_api_key" | "forbidden", message: string }`. The frontend clears it when a later poll succeeds. The mail view subscribes to both events and then calls `poll_now` once on mount, so a startup poll that ran before the webview was listening still surfaces its auth state.
 
 ## Storage
 

@@ -35,7 +35,8 @@ struct AuthErrorEvent {
 enum PollOutcome {
     /// A 2xx list cycle. Clears the auth error and refreshes the mail list.
     Ok(mail::PollSummary),
-    /// 401 or 403: park in NeedsAttention and emit `poll-auth-error`.
+    /// An auth failure (401, 403, or an invalid-key 400/422): park in
+    /// NeedsAttention and emit `poll-auth-error`.
     Auth { status: u16, message: String },
     /// A transient failure: log and retry on the next cycle.
     Transient { message: String },
@@ -202,6 +203,24 @@ mod tests {
             other => panic!("expected auth, got {other:?}"),
         }
         assert!(state.is_paused(), "401 parks in NeedsAttention");
+    }
+
+    #[tokio::test]
+    async fn invalid_key_400_parks_in_needs_attention() {
+        let server = MockServer::routed(vec![Route::json(
+            "",
+            400,
+            r#"{"statusCode":400,"message":"API key is invalid","name":"validation_error"}"#,
+        )]);
+        let state = state_with(server.base_url(), "bad-key-400");
+
+        let outcome = poll_once(&state).await;
+
+        assert!(
+            matches!(outcome, PollOutcome::Auth { status: 400, .. }),
+            "expected auth, got {outcome:?}"
+        );
+        assert!(state.is_paused(), "a real bad key parks in NeedsAttention");
     }
 
     #[tokio::test]

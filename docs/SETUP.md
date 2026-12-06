@@ -55,13 +55,13 @@ Test mail arriving but dropped: the filter lowercases and trims each recipient f
 
 Hitting the daily quota: the free plan allows 100 emails per day, and sent and received both count. A burst of test mail can use it up, and Resend returns 429 `daily_quota_exceeded` until the quota resets at midnight UTC.
 
-API key rejected: HTTP 401 means authentication is missing or invalid. HTTP 403 means the request was rejected, for example a missing User-Agent header, insufficient scope, or an unverified domain. A restricted key or an unverified domain parks polling in NeedsAttention. Re-enter the key on the setup screen, or check the domain. Under an override, update the `.env` values and restart the app.
+API key rejected: HTTP 401 means authentication is missing or invalid. HTTP 403 means the request was rejected, for example a missing User-Agent header, insufficient scope, or an unverified domain. A restricted key or an unverified domain parks polling in NeedsAttention. Resend also reports an invalid or missing key on the read path as HTTP 400 with "API key is invalid" or "Missing API key", which parks polling the same way. Re-enter the key on the setup screen, or check the domain. Under an override, update the `.env` values and restart the app.
 
 Restricted or sending-only key: such a key fails when the app reads received mail. Use a Full access key on the setup screen.
 
 Resetting a bad config: reopen the setup screen from Settings and re-enter the API key and domain; the app overwrites the stored values. Under an active `.env` override the fields are read-only, so change the environment variables and restart the app instead.
 
-Other Resend errors: any 4xx response other than 401 or 403 is logged and skipped for that cycle without pausing polling. Check the app logs if a specific message never arrives.
+Other Resend errors: any 4xx response that is not an auth failure is logged and skipped for that cycle without pausing polling. Check the app logs if a specific message never arrives.
 
 ## Related docs
 

@@ -82,6 +82,10 @@ export function MailView() {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
 
+  // The startup poll runs before this view subscribes, so the view asks for
+  // one cycle after subscribing. This keeps that to a single call.
+  const startupPolled = useRef(false);
+
   useEffect(() => {
     let active = true;
     listAccounts()
@@ -155,21 +159,34 @@ export function MailView() {
     let unlistenRefresh: UnlistenFn | undefined;
     let unlistenAuth: UnlistenFn | undefined;
 
-    void listen("mail-refresh", () => {
-      // A completed poll clears the attention banner.
-      setAuthError(null);
-      const accountId = selectedIdRef.current;
-      if (accountId != null) void reloadMessages(accountId);
-    }).then((unlisten) => {
-      if (active) unlistenRefresh = unlisten;
-      else unlisten();
-    });
-
-    void listen<PollAuthErrorPayload>("poll-auth-error", (event) => {
-      setAuthError(event.payload.message);
-    }).then((unlisten) => {
-      if (active) unlistenAuth = unlisten;
-      else unlisten();
+    // Subscribe to both events first, then ask for one cycle. The poll task
+    // runs at startup before this view mounts, so its `poll-auth-error` can be
+    // dropped; this replay surfaces the current auth state on a cold start.
+    // `poll_now` is allowed while paused by design.
+    void Promise.all([
+      listen("mail-refresh", () => {
+        // A completed poll clears the attention banner.
+        setAuthError(null);
+        const accountId = selectedIdRef.current;
+        if (accountId != null) void reloadMessages(accountId);
+      }),
+      listen<PollAuthErrorPayload>("poll-auth-error", (event) => {
+        setAuthError(event.payload.message);
+      }),
+    ]).then(([refresh, auth]) => {
+      if (!active) {
+        refresh();
+        auth();
+        return;
+      }
+      unlistenRefresh = refresh;
+      unlistenAuth = auth;
+      if (!startupPolled.current) {
+        startupPolled.current = true;
+        void pollNow().catch(() => {
+          // A failed invoke surfaces nothing; the poll emits its own events.
+        });
+      }
     });
 
     return () => {
