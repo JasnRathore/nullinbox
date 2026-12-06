@@ -13,6 +13,8 @@ dist-ssr
 *.local
 .env
 .env.*
+# Keep the sanitized server environment example tracked
+!server/.env.example
 
 # Editor directories and files
 .vscode/*

@@ -1,0 +1,22 @@
+import { createApp } from "./app";
+import { createDeps } from "./deps";
+import type { Deps } from "./types";
+
+/**
+ * Vercel entry point. Vercel's Hono preset imports this module and serves the
+ * default export. Dependencies are built once, on the first request, from
+ * `process.env`, so a missing variable fails that request with a safe
+ * `config_error` instead of breaking module load.
+ */
+let cached: Deps | undefined;
+
+function deps(): Deps {
+  if (cached === undefined) {
+    cached = createDeps(process.env);
+  }
+  return cached;
+}
+
+const app = createApp(deps);
+
+export default app;

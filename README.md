@@ -18,9 +18,26 @@ nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 des
 
 Resend's free plan allows 100 emails per day and 3,000 per month, and both sent and received emails count. It also includes 3 verified domains, 10 requests per second, and 30-day data retention. See https://resend.com/docs/knowledge-base/account-quotas-and-limits for the current limits.
 
+## Authenticated proxy server
+
+The desktop client talks to Resend directly today. The authenticated server is also implemented, as a Hono service in `server/` hosted on Vercel with a Turso database that stores only users. See [docs/SERVER.md](docs/SERVER.md) for its routes, configuration, manual user provisioning, and deployment steps.
+
+The server has these properties:
+
+- An administrator creates users manually. The service has no public registration endpoint.
+- Desktop and Android clients authenticate with a username and password.
+- Hono proxies every Resend request. Clients never receive the Resend API key.
+- The mail domain, Resend key, session-signing secret, and Turso credentials exist only in Vercel environment variables.
+- Email accounts remain local to each device. The server does not preserve or restore account assignments.
+- Messages, read state, and deletion tombstones also remain local to each device.
+- Every authenticated user can access domain-wide mail through Hono. Local account filtering limits what the app displays, but does not provide isolation between users.
+- Clients contain no embedded access codes. Expiring signed sessions authenticate every request.
+
+See [the server documentation](docs/SERVER.md), [design decisions](docs/DESIGN.md#authenticated-proxy-decisions), the [service architecture](docs/ARCHITECTURE.md#authenticated-service), and the [user schema](docs/DATA_MODEL.md#user-schema).
+
 ## Future work
 
-These are out of scope for v1:
+These are out of scope for the current local v1:
 
 - Reply and forward.
 - Search.
@@ -98,6 +115,7 @@ npm scripts from `package.json`:
   - `send.rs`: compose and send via Resend.
   - `poll.rs`: the background 30-second poll loop.
   - `resend.rs`: the thin Resend API client.
+- `server/` contains the authenticated Hono service (Vercel plus Turso). See [docs/SERVER.md](docs/SERVER.md).
 - `docs/` contains the architecture, design, data model, setup, and states docs.
 
 ## Docs
@@ -106,4 +124,5 @@ npm scripts from `package.json`:
 - [docs/DESIGN.md](docs/DESIGN.md): product design decisions and the design tree.
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md): SQLite schema and shared TypeScript types.
 - [docs/SETUP.md](docs/SETUP.md): one-time Resend setup.
+- [docs/SERVER.md](docs/SERVER.md): the authenticated server: routes, configuration, user provisioning, and deployment.
 - [docs/STATES.md](docs/STATES.md): state machines for the app lifecycle.

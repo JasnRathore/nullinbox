@@ -2,7 +2,7 @@
 
 This document describes how nullinbox stores data. It covers the SQLite schema and the TypeScript types shared with the frontend.
 
-nullinbox stores everything in a single SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all storage; the frontend never touches the database directly. For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
+The desktop app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all local storage; the frontend never touches the database directly. The separate Hono server stores users in Turso; see [User schema](#user-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
 
 ## SQLite schema
 
@@ -183,3 +183,40 @@ Optional fields never invalidate the message. A malformed optional value is stor
 - Attachments: v1 stores metadata only including the Resend attachment id (`resend_attachment_id`, `filename`, `content_type`, `content_disposition`, `content_id`, `size`). There is no download and no preview. Raw attachment bytes stay out of the app.
 - Timestamps: `created_at`, `received_at`, and `applied_at` are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 - Read state: `is_read` defaults to 0, so a stored message starts unread. Opening a message sets it to 1.
+
+## User schema
+
+The current repository uses only the local SQLite schema above. The Hono service in `server/` adds one Turso table for manually provisioned users.
+
+```sql
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  username      TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+```
+
+`AUTOINCREMENT` is required. A plain `INTEGER PRIMARY KEY` reuses the highest
+deleted id, so a deleted user's token could resolve to a later user that reused
+the id. `AUTOINCREMENT` never reuses an id, so deleting a user blocks that
+user's token for good.
+
+### Authentication rules
+
+- An administrator inserts rows into `users`. Hono exposes no public operation that creates a user.
+- `password_hash` contains an Argon2id or bcrypt hash, never a plaintext password.
+- Hono signs an expiring session token after verifying the password. The token contains the user ID and expiry, not the password or password hash.
+- Hono verifies the token signature and expiry on every request. It also checks that the user ID still exists in `users`.
+- Deleting a user revokes access on the next request. Password changes do not invalidate existing tokens before they expire.
+- Turso has no `sessions` table. Logout deletes the client token without changing Turso.
+
+### Relationship to local SQLite
+
+The local `accounts`, `messages`, `attachments`, and `deleted_messages` tables remain unchanged. Account IDs and addresses are local to each installation. Hono does not copy them into Turso or restore them on another device.
+
+Different devices can mint the same local account ID for different addresses because those IDs have no server-wide meaning. Address uniqueness is also local. Each client continues to filter domain-wide received mail against its own `accounts` table.
+
+Signed session tokens stay in the operating system credential store. They do not go into the local SQLite database or the React frontend's local storage. The mail domain returned by login is not secret. The client stores it in local `config` so the existing account-minting path can use it.
+
+Neither accounts nor messages have a server-side recovery path. Restoring them requires the original local database. Message reimport also depends on Resend's remaining retention window and the addresses present on that device.

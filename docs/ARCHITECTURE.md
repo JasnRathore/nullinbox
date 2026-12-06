@@ -195,6 +195,86 @@ The effective API key and domain come from the `.env` override when `RESEND_KEY`
 - No public URL. There is no webhook and no tunnel, so there is no network endpoint to attack.
 - All Resend traffic runs server to server, from the Rust process.
 
+## Authenticated service
+
+The desktop client implements the direct-Resend architecture above. The following architecture is implemented by the Hono service in `server/`; see [SERVER.md](./SERVER.md) for its routes, configuration, and deployment.
+
+### Components
+
+| Component | Responsibility |
+| --- | --- |
+| Desktop and Android clients | Authenticate the user, create local accounts, store local messages, and render mail. |
+| Hono on Vercel | Authenticate users and proxy Resend requests. |
+| Turso | Store manually provisioned users. |
+| Local SQLite | Store accounts, messages, attachments, read state, and deletion tombstones on each device. |
+| Resend | Send and receive mail through requests made only by Hono. |
+
+Hono has no account registry and no message store. Every device keeps its own account addresses and mail state.
+
+### Authentication flow
+
+1. The client sends a username and password to `POST /auth/login` over HTTPS.
+2. Hono verifies the stored password hash and returns an expiring signed session token and the configured mail domain.
+3. The client stores the token in the operating system credential store. It stores the non-secret domain in local config and never stores the password.
+4. The client sends the token as `Authorization: Bearer <session-token>` on later requests.
+5. Hono verifies the token signature and expiry, then checks that the token's user still exists in Turso.
+
+Turso has no session table. Logout discards the token on the client. A stolen token remains usable until it expires unless an administrator deletes the user or rotates the signing secret. There is no per-session revocation.
+
+### HTTP API
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /auth/login` | Verify a username and password, then return a signed session token, expiry, and mail domain. |
+| `GET /mail/receiving` | Proxy one cursor-paginated page of received mail from Resend. |
+| `GET /mail/receiving/:id` | Proxy one received message from Resend. |
+| `POST /mail/send` | Validate the addresses and body, then send through Resend. |
+
+The receiving endpoints return domain-wide results to every authenticated user. Each client applies its existing local account filter before storing and displaying messages.
+
+The send endpoint accepts `from`, `to`, `subject`, `html`, and optional `text`. Hono parses `from` and requires its domain to equal `DOMAIN`. Any authenticated user can send from any address on that domain. Hono does not accept a user ID or local account ID.
+
+### Client integration
+
+The existing local account creation, message storage, and polling lifecycle remain in place. Login supplies the non-secret mail domain that local account minting requires. The network adapter changes from direct Resend calls to authenticated Hono calls. Account creation and deletion remain local operations and do not call Hono.
+
+The client binary contains the public Hono origin. It contains no Resend key, Turso credential, session-signing secret, shared application token, or generated build code.
+
+### Server configuration
+
+Set these variables in the Vercel project environment:
+
+| Variable | Purpose |
+| --- | --- |
+| `DOMAIN` | Mail domain accepted for sending and receiving. |
+| `RESEND_KEY` | Full-access Resend key used by Hono for sending and receiving. |
+| `SESSION_SECRET` | Secret used to sign and verify stateless session tokens. |
+| `TURSO_URL` | URL of the shared Turso database. |
+| `TURSO_TOKEN` | Auth token used by Hono to access Turso. |
+
+These variables are server-only. They must not use public environment-variable prefixes or appear in client configuration.
+
+### Security rules
+
+- Hash passwords with Argon2id or bcrypt.
+- Require HTTPS for every client request.
+- Use a strong random `SESSION_SECRET` and short session expiry times.
+- Rate-limit login attempts.
+- Verify the session signature and expiry on every request.
+- Check that the session user still exists in Turso on every request.
+- Validate the `from` domain and all request bodies at the Hono boundary.
+- Treat every authenticated user as trusted with domain-wide mail access.
+
+CORS, user-agent checks, custom headers, and embedded build codes are not authorization mechanisms. A client code transmitted with each request would be extractable and replayable. The design therefore uses expiring signed sessions instead.
+
+This service authenticates users but does not isolate their mail. Without account assignments, Hono cannot determine which addresses belong to a user. Local filtering controls what each installation displays. It does not prevent an authenticated user from calling the API for other domain-wide mail.
+
+### Persistence limits
+
+User records persist in Turso. Email accounts do not persist on the server. Reinstalling the app or changing devices loses local accounts unless the user restores the local database separately.
+
+Messages remain device-local. A new device can import only messages still available through Resend and matching its newly created local accounts. Read state, message deletion, and deletion tombstones do not synchronize between devices.
+
 ## One owner per state
 
 Every piece of state has one owner. Each task has one way to do it.

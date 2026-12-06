@@ -116,6 +116,40 @@ A first-run setup screen asks for the Resend API key and the domain, then stores
 
 Why: the app needs a key and a domain before it can send or receive. One screen at first run gets the user to a working mail list with the least friction.
 
+## Authenticated proxy decisions
+
+The following decisions define the authenticated proxy. The desktop client still implements the direct-Resend v1 described by decisions 1 through 16; the Hono service in `server/` implements decisions 17 through 21.
+
+### 17. Email accounts: local to each device
+
+Email accounts keep the current local lifecycle. Each device mints addresses and stores them in its own SQLite database. Login returns the non-secret mail domain that local minting requires. Hono does not store account assignments or restore accounts after a reinstall or device change.
+
+Why: the team requires user authentication but not account persistence. Keeping accounts local avoids a shared account registry and preserves the existing account model.
+
+### 18. Authentication: manually provisioned users and signed sessions
+
+An administrator creates users directly in Turso. Hono exposes no public registration endpoint. A user logs in with a username and password. Hono verifies the password hash and returns an expiring signed session token. Turso stores users only, so the session is stateless. Logout deletes the token on the client. Hono checks that the user still exists on each request, which allows an administrator to revoke access by deleting the user.
+
+Why: the initial user set is small and trusted. Manual provisioning prevents open signup without adding an administrative UI. Signed sessions authenticate requests without requiring a session table or placing a shared secret in a client binary.
+
+### 19. Resend access: an authenticated domain-wide proxy
+
+Hono holds the Resend API key and makes every Resend request. Any authenticated user can list received mail for the domain and send from any address on that domain. Clients keep their existing local recipient filter and choose their own local `from` addresses. Hono validates that every `from` address belongs to the configured mail domain.
+
+Why: users should need only their username and password. A Resend key in a distributed binary would remain extractable even with a small trusted user group. The server has no account assignments, so it cannot enforce per-user address ownership. Domain-wide access is an explicit trusted-user boundary, not private mailbox isolation.
+
+### 20. Deployment: Vercel with server-side environment variables
+
+Hono runs on Vercel behind its public HTTPS domain. Vercel stores the mail domain, Resend key, session-signing secret, Turso URL, and Turso auth token as server-side environment variables. Client binaries contain only the public Hono origin and no access codes.
+
+Why: this deployment keeps credentials out of desktop and Android packages. HTTPS hides requests from outside network observers. An embedded code could not hide from a device owner or prove that a request came from a genuine binary, so it would add complexity without dependable security.
+
+### 21. Storage boundary: shared users and local mail state
+
+Turso stores users only. Each device stores accounts, messages, attachments, read state, and deletion tombstones in its local SQLite database. A new device starts with no local accounts and can fetch only messages that remain within Resend's retention period after accounts are created locally.
+
+Why: the product requires authentication without server-side account or message persistence. This boundary leaves the current local account and message lifecycles intact.
+
 ## User flows
 
 This section walks the core flows and names the user need each feature serves.
@@ -192,4 +226,4 @@ These are explicitly not in v1. They are future work, not missing features.
 
 ## Future work
 
-The out-of-scope list above is the future work. Nothing else is invented here. Every behavior in this document traces to one of the 16 decisions or to a Resend fact.
+The out-of-scope list above is the future work for the current local v1. Current behavior traces to decisions 1 through 16. Authenticated proxy behavior traces to decisions 17 through 21.

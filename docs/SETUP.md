@@ -2,6 +2,8 @@
 
 nullinbox is a desktop email client that sends and receives mail through the Resend API on a domain you own. Setup happens once. You need a Resend account, a verified domain, a receiving MX record, and your API key entered in the app. DNS records are set in the Resend dashboard, outside the app.
 
+This page describes the current local v1. The authenticated proxy version moves the Resend key and mail domain to a Hono service on Vercel. See the [server configuration](ARCHITECTURE.md#server-configuration).
+
 ## 1. Create a Resend account and get an API key
 
 Sign up for a Resend account at resend.com. Create an API key from the dashboard. Create the key with the Full access scope (`full_access`) so the app can both send mail and read received mail. A Sending access key (`sending_access`) is send-only. It is rejected when the app lists received mail, and the setup screen shows an error. After setup, verify receive access by sending a test message to a minted address and confirming it appears within 30 seconds; if it does not, the key lacks receive permission or the domain is not verified. Resend API keys start with `re_...`. Keep the key private. The app rejects a key that is empty, contains whitespace, or does not start with `re_` before storing it.
@@ -63,7 +65,22 @@ Resetting a bad config: reopen the setup screen from Settings and re-enter the A
 
 Other Resend errors: any 4xx response that is not an auth failure is logged and skipped for that cycle without pausing polling. Check the app logs if a specific message never arrives.
 
+## Hono server environment
+
+The Hono server in `server/` loads its local configuration from the root `.env`. That environment supplies `RESEND_KEY`, `DOMAIN`, `TURSO_URL`, and `TURSO_TOKEN`. It also needs a separate random `SESSION_SECRET` for signed sessions. Do not reuse `TURSO_TOKEN` as the signing secret. The offline unit tests use fakes and need none of these values. `server/.env.example` lists the names with no values, and [SERVER.md](SERVER.md) covers running and deploying the server.
+
+```sh
+RESEND_KEY=re_...
+DOMAIN=example.com
+TURSO_URL=libsql://...
+TURSO_TOKEN=...
+SESSION_SECRET=...
+```
+
+Keep `.env` out of version control. Documentation, tickets, logs, and client binaries must contain variable names only, never the values. Use the same names in Vercel when deploying the service.
+
 ## Related docs
 
 - [Design decisions](DESIGN.md)
+- [Server documentation](SERVER.md)
 - [Project overview](../README.md)
