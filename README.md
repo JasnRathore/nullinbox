@@ -12,11 +12,11 @@ nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 des
 - Mark read and delete. Deletes are permanent, require confirmation, and apply to accounts as well as messages.
 - Multiple accounts.
 - Dark and light mode. The theme follows the operating system and can be set to system, light, or dark.
-- Incoming mail is fetched by polling the Resend receiving API every 30 seconds from a background Rust task.
+- Incoming mail is fetched by polling the Resend receiving API (`GET /emails/receiving`, cursor paginated) every 30 seconds from a background Rust task.
 - HTML bodies are sanitized. Scripts are stripped, and remote images are blocked by default. Plain text is shown as a fallback.
 - Attachment metadata only: filename, content type, disposition, size, and content-id. Raw attachment bytes stay out of the app.
 
-Resend's limits and data retention change over time, so treat any numbers here as non-authoritative and check the current values at https://resend.com/pricing before release. As of December 2026, the free tier was 3,000 emails per month and 100 per day, sent and received counted together, up to 3 domains, and 10 requests per second, with 30-day retention on all plans.
+Resend's sending and receiving limits and data retention change over time. Consult the current values at https://resend.com/pricing before implementation and before release; any quota figure is a point-in-time snapshot, not a guarantee.
 
 ## Future work
 
