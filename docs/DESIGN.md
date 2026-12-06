@@ -112,7 +112,7 @@ Why: the stack is already in the scaffold, is consistent, and produces clean com
 
 ### 16. First-run setup screen
 
-A first-run setup screen asks for the Resend API key and the domain, then stores them in the app config.
+A first-run setup screen asks for the Resend API key and the domain, then stores them in the app config. In development the app can instead take the key and domain from the environment (`RESEND_KEY`, `DOMAIN`) as an override; production always uses this screen.
 
 Why: the app needs a key and a domain before it can send or receive. One screen at first run gets the user to a working mail list with the least friction.
 

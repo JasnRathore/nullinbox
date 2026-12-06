@@ -60,7 +60,7 @@ Prerequisites:
 
 ### First build
 
-No environment variables are required. The Resend key is entered in the app, not the shell.
+In development, the Rust process reads `RESEND_KEY` and `DOMAIN` from the environment (a local `.env`) and uses them as an override, so you can run without the onboarding step. In production, the first-run onboarding screen collects and stores both. Keep `.env` out of version control; never commit the key.
 
 ```sh
 npm install
