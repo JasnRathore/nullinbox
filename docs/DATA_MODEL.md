@@ -62,7 +62,7 @@ CREATE TABLE schema_migrations (
 ### Tables
 
 - `config`: a key-value store for app settings. `config.rs` owns it. It holds the Resend API key, the domain, and the theme.
-- `accounts`: the minted addresses. `accounts.rs` owns it. Each row is one address such as `jazz-hornet-42@domain.com`. `name` is derived from the address: the local part title-cased, such as `Jazz Hornet 42` for `jazz-hornet-42@domain.com`. Deleting an account cascades to its messages.
+- `accounts`: the minted addresses. `accounts.rs` owns it. Each row is one address such as `jazz-hornet-42@example.com`. `name` is derived from the address: the local part title-cased, such as `Jazz Hornet 42` for `jazz-hornet-42@example.com`. Deleting an account cascades to its messages.
 - `messages`: inbound mail. `mail.rs` owns it. Each row is one received message addressed to a minted account.
 - `attachments`: metadata for message attachments. `mail.rs` owns it. Rows link to a message and cascade on delete.
 
@@ -88,7 +88,7 @@ type Theme = "system" | "light" | "dark";
 
 interface Account {
   id: number;
-  address: string;      // e.g. "jazz-hornet-42@domain.com"
+  address: string;      // e.g. "jazz-hornet-42@example.com"
   name: string;
   createdAt: string;    // ISO
 }

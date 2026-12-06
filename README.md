@@ -33,7 +33,7 @@ These are out of scope for v1:
 - Tauri 2 desktop shell.
 - Rust backend inside the Tauri process.
 - React 19 and Vite.
-- Tailwind CSS, shadcn/ui components, and coolicons icons.
+- Tailwind CSS, shadcn/ui components, and coolicons icons. coolicons are loaded through `@iconify/react`, and the shadcn/ui components live under `src/components/ui`.
 - SQLite via `rusqlite`.
 - Resend API for sending and receiving.
 
@@ -56,6 +56,7 @@ Prerequisites:
 - Node.js 20.19 or later (22.12 or later recommended).
 - Rust stable, installed with [rustup](https://rustup.rs).
 - The Tauri OS prerequisites for your platform: WebView2 on Windows, WebKitGTK on Linux, and the Xcode Command Line Tools on macOS. See the [Tauri prerequisites guide](https://tauri.app/start/prerequisites/).
+- Tauri 2 needs the current stable Rust. Run `rustup update` and `rustup default stable` before `npm run tauri dev`.
 - The Tauri CLI ships in the project devDependencies (`@tauri-apps/cli`), so `npm install` provides it. A global install with `cargo install tauri-cli --version "^2"` is optional.
 
 ### First build

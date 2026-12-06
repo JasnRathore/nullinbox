@@ -21,7 +21,7 @@ All backend modules live under `src-tauri/src`. Each line gives the module's res
 - `state.rs`: `AppState` holds the SQLite connection as a `Mutex<rusqlite::Connection>`, the Resend client, and config (API key + domain + theme). Owns the DB connection and the Resend client.
 - `config.rs`: load/save of config (`api_key`, `domain`, `theme`) from the `config` table; first-run detection. Owns no state; reads and writes the `config` table through the shared connection.
 - `db.rs`: SQLite connection setup, migrations, shared helper accessors. Owns the schema and connection setup.
-- `accounts.rs`: account CRUD and the word-pair address minting (`jazz-hornet-42@domain`). Owns account rows and the minting rule.
+- `accounts.rs`: account CRUD and the word-pair address minting (`jazz-hornet-42@example.com`). Owns account rows and the minting rule.
 - `mail.rs`: polling inbound (list received emails, store new ones), list/get/mark-read/delete messages. Owns message rows and the foreign-mail filter.
 - `send.rs`: compose + send via Resend. Owns outbound sending.
 - `poll.rs`: background task: every 30 s, calls `mail.rs` to fetch and store new inbound mail, then emits a refresh event to the frontend. Owns the poll loop and only talks to `mail.rs`.
@@ -106,7 +106,7 @@ The `Account`, `MessageSummary`, and `MessageFull` types are defined in [DATA_MO
 3. For each kept message, `mail.rs` calls `GET /emails/receiving/{id}` once to fetch the body and headers, then stores the row with `INSERT OR IGNORE` keyed on the unique `resend_email_id`. Missing optional fields are stored as `NULL`.
 4. `poll.rs` emits a `mail-refresh` event after the poll finishes.
 
-`poll_now()` triggers the same loop manually from Settings. Polls are single-flight: a trigger during a running poll is coalesced into it and the command returns immediately, and the frontend still receives the refresh event when the in-flight poll finishes. The loop state machine is in [STATES.md](./STATES.md).
+`poll_now()` triggers the same loop manually from Settings. Polls are single-flight: a boolean flag in `AppState` guards the loop so only one poll runs at a time, a trigger during a running poll is coalesced into it, and the command returns immediately; the frontend still receives the `mail-refresh` event only when the in-flight poll finishes. The loop state machine is in [STATES.md](./STATES.md).
 
 Failures are classified. A network or DNS error, a timeout, an HTTP 5xx, an HTTP 429, or an HTTP 408 is transient: the loop logs it and retries on the next 30 s cycle without tight-looping. An HTTP 401 or 403 means the key is bad or missing: the loop emits an auth-error event and pauses in NeedsAttention until settings change. Any other 4xx, that is not 401 or 403, is logged and skipped for that cycle without pausing. The Polling, Retrying, and NeedsAttention states are in [STATES.md](./STATES.md). In short, a successful poll returns to Idle, a transient failure passes through Retrying, and a bad key parks in NeedsAttention.
 
@@ -125,7 +125,7 @@ The schema and the TypeScript types shared with the frontend are in [DATA_MODEL.
 
 ## Resend client
 
-`resend.rs` is a thin client over Resend's REST API, built on the official Rust SDK crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
+The `resend-rs` crate version and features are pinned in `src-tauri/Cargo.toml`. HTML bodies are sanitized with the `ammonia` crate; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). `resend.rs` is a thin client over Resend's REST API, built on the official Rust SDK crate `resend-rs` (imported as `resend_rs`, github.com/resend/resend-rust). The API base URL is `https://api.resend.com`, and every request sends `Authorization: Bearer <key>` and a `User-Agent` header; Resend rejects requests without a `User-Agent` with HTTP 403.
 
 - Send: `POST /emails` with `{ from, to, subject, html, text? }`. Returns `{ id }`.
 - List received: `GET /emails/receiving?limit=100&after=<cursor>`, newest first. Responses use cursor pagination with `object`, `has_more`, and `data`; the next page passes `after=<last id>`. An optional `to` filter takes up to 20 comma-separated addresses and matches exactly and case-sensitively. The app fetches without that filter and matches case-insensitively client-side, because minted addresses are stored lowercase and a match must ignore the sender's casing.
@@ -159,7 +159,7 @@ The API key and the domain are entered on the first-run setup screen and stored 
 The client deserializes responses with serde, ignores unknown fields, and turns missing optional fields into `None`. A received email in the list response looks like:
 
 ```json
-{ "id": "e_123", "from": "sender@example.com", "to": ["jazz-hornet-42@yourdomain.com"], "cc": [], "bcc": [], "subject": "Hello", "created_at": "2026-12-06T10:00:00.000Z", "attachments": [{ "id": "att_1", "filename": "note.pdf", "content_type": "application/pdf", "content_disposition": "attachment", "content_id": null, "size": 12345 }] }
+{ "id": "e_123", "from": "sender@example.com", "to": ["jazz-hornet-42@example.com"], "cc": [], "bcc": [], "subject": "Hello", "created_at": "2026-12-06T10:00:00.000Z", "attachments": [{ "id": "att_1", "filename": "note.pdf", "content_type": "application/pdf", "content_disposition": "attachment", "content_id": null, "size": 12345 }] }
 ```
 
 `GET /emails/receiving/{id}` adds `text`, `html`, `message_id`, `headers`, `received_for`, and `authentication`. An error response looks like:

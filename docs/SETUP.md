@@ -24,7 +24,7 @@ Escape hatch: put the MX record on a subdomain instead, such as `inbound.domain.
 
 ## 4. Run the app and enter your API key and domain
 
-On first run, nullinbox shows the setup screen. It asks for the Resend API key and the domain. The app stores both in its config. For development you can skip the screen and set `RESEND_KEY` and `DOMAIN` in a local `.env`; the app prefers those values when present. The app validates the domain as a DNS name when it is saved: it trims whitespace, strips one trailing dot, lowercases the domain, and requires at least one dot, labels of 1 to 63 letters, digits, or hyphens with no leading or trailing hyphen, no empty labels, and a total length of at most 253 characters (see [DESIGN.md](DESIGN.md), decision 5).
+On first run, nullinbox shows the setup screen. It asks for the Resend API key and the domain. The app stores both in its config. For development you can skip the screen. Put a `.env` at the project root with `RESEND_KEY=re_...` and `DOMAIN=example.com`. When both variables are set, the Rust process reads them at startup and uses them instead of the stored config; if either is missing, the app falls back to the values saved on the setup screen. The app validates the domain as a DNS name when it is saved: it trims whitespace, strips one trailing dot, lowercases the domain, and requires at least one dot, labels of 1 to 63 letters, digits, or hyphens with no leading or trailing hyphen, no empty labels, and a total length of at most 253 characters, and internationalized names must be supplied as ASCII punycode because non-ASCII input is rejected (see [DESIGN.md](DESIGN.md), decision 5).
 
 The app polls Resend every 30 seconds from a background Rust task. That is well within Resend's limits.
 

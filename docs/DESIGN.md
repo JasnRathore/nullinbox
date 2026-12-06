@@ -28,7 +28,7 @@ Why: a desktop app owns its data and its polling loop, so mail arrives without t
 
 ### 2. "Add account creates a new email" means a minted address
 
-Adding an account mints a fresh address on a domain the user owns, for example `jazz-hornet-42@yourdomain.com`. The address can both send and receive. Minting is local: two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) supply one word of each, plus an integer 1..=999, all chosen with a CSPRNG; the local part is `adjective-noun-number`, and the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again. No provisioning API call is needed.
+Adding an account mints a fresh address on a domain the user owns, for example `jazz-hornet-42@example.com`. The address can both send and receive. Minting is local: two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) supply one word of each, plus an integer 1..=999, all chosen with the `rand` crate's CSPRNG; the local part is `adjective-noun-number`, and the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again. No provisioning API call is needed.
 
 Why: the core promise of nullinbox is that a new identity costs one click. Local minting means the address exists instantly, and it works immediately because Resend accepts mail for any address at a verified domain.
 
@@ -52,7 +52,7 @@ Why: Resend verifies a domain the user owns and then accepts mail for any addres
 
 ### 6. Minted address style: random word-pair plus number
 
-Minted addresses look like `jazz-hornet-42@domain`. They are human-readable, collision-safe, and never require the user to invent an alias. Minting picks one adjective, one noun, and an integer 1..=999 from two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) with a CSPRNG, forming the local part `adjective-noun-number`; the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again.
+Minted addresses look like `jazz-hornet-42@example.com`. They are human-readable, collision-safe, and never require the user to invent an alias. Minting picks one adjective, one noun, and an integer 1..=999 from two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) with the `rand` crate's CSPRNG, forming the local part `adjective-noun-number`; the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again.
 
 Why: a person has to read and share these addresses. Word pairs are easy to say and type, and the number removes collisions.
 
@@ -134,7 +134,7 @@ User need: keep separate mail flows for each minted address without logging in o
 
 ### Adding an account mints an address
 
-Add account creates a fresh word-pair address on the user's domain, for example `jazz-hornet-42@domain`. It can send and receive once the domain is verified and its DNS records have propagated.
+Add account creates a fresh word-pair address on the user's domain, for example `jazz-hornet-42@example.com`. It can send and receive once the domain is verified and its DNS records have propagated.
 
 User need: a new private identity at the cost of one click, with nothing to invent. Decision: 2, 6.
 

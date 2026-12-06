@@ -42,7 +42,7 @@ stateDiagram-v2
   Active --> Deleted: delete with confirmation
 ```
 
-Every account is a brand new email address the app mints, such as `jazz-hornet-42@domain`. An account is Active from the moment it is minted; there is no separate pending state, and it is backed by one row in the `accounts` table. Sending and receiving still require the domain to be verified and its DNS records to have propagated, so an account created before that starts working as soon as the domain is ready. The user can delete an account permanently after confirming. Deleting an account also removes its messages.
+Every account is a brand new email address the app mints, such as `jazz-hornet-42@example.com`. An account is Active from the moment it is minted; there is no separate pending state, and it is backed by one row in the `accounts` table. Sending and receiving still require the domain to be verified and its DNS records to have propagated, so an account created before that starts working as soon as the domain is ready. The user can delete an account permanently after confirming. Deleting an account also removes its messages.
 
 ## Message flow
 
