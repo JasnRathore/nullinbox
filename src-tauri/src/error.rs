@@ -50,6 +50,10 @@ impl CmdError {
         Self::new("mint_collision", message)
     }
 
+    pub fn message_not_found(message: impl Into<String>) -> Self {
+        Self::new("message_not_found", message)
+    }
+
     // The send error codes. See docs/ARCHITECTURE.md, "Send and request error
     // mapping", for the exact condition each one covers.
 

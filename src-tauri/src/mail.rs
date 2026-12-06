@@ -26,6 +26,42 @@ pub struct MessageSummary {
     pub has_attachments: bool,
 }
 
+/// One attachment's metadata. `id` maps to the `resend_attachment_id` column;
+/// raw bytes are never stored or fetched. Serializes camelCase to match
+/// `AttachmentMeta` in docs/DATA_MODEL.md.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentMeta {
+    pub id: String,
+    pub filename: String,
+    pub content_type: Option<String>,
+    pub content_disposition: Option<String>,
+    pub content_id: Option<String>,
+    pub size: Option<i64>,
+}
+
+/// One message's full content: `MessageSummary` plus the rest of the `messages`
+/// row and its attachment metadata. Serializes camelCase to match `MessageFull`
+/// in docs/DATA_MODEL.md.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFull {
+    pub id: i64,
+    pub account_id: i64,
+    pub from_address: String,
+    pub subject: Option<String>,
+    pub received_at: String,
+    pub is_read: bool,
+    pub has_attachments: bool,
+    pub to_address: String,
+    pub recipients: Vec<String>,
+    pub cc: Option<String>,
+    pub bcc: Option<String>,
+    pub body_text: Option<String>,
+    pub body_html: Option<String>,
+    pub attachments: Vec<AttachmentMeta>,
+}
+
 /// What one poll cycle stored. `changed_accounts` holds the accounts a message
 /// was stored for, so the caller can pick the single-account case.
 #[derive(Debug, Default)]
@@ -70,6 +106,143 @@ pub fn list_messages(
 
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| CmdError::database(format!("read message row: {e}")))
+}
+
+/// One message's full content, or `message_not_found`. See docs/DATA_MODEL.md,
+/// "Frontend types" and "Field mapping".
+pub fn get_message(state: &AppState, id: i64) -> Result<MessageFull, CmdError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| CmdError::database("database lock poisoned"))?;
+
+    let row = conn
+        .query_row(
+            "SELECT m.id, m.account_id, m.from_address, m.subject, m.received_at, m.is_read,
+                    m.to_address, m.recipients, m.cc, m.bcc, m.body_text, m.body_html,
+                    EXISTS(SELECT 1 FROM attachments a WHERE a.message_id = m.id)
+               FROM messages m
+              WHERE m.id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(11)?,
+                    row.get::<_, i64>(12)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| CmdError::database(format!("read message {id}: {e}")))?;
+
+    let Some((
+        id,
+        account_id,
+        from_address,
+        subject,
+        received_at,
+        is_read,
+        to_address,
+        recipients,
+        cc,
+        bcc,
+        body_text,
+        body_html,
+        has_attachments,
+    )) = row
+    else {
+        return Err(CmdError::message_not_found(format!("message {id} not found")));
+    };
+
+    let attachments = read_attachments(&conn, id)?;
+
+    Ok(MessageFull {
+        id,
+        account_id,
+        from_address,
+        subject,
+        received_at,
+        is_read: is_read != 0,
+        has_attachments: has_attachments != 0,
+        to_address,
+        recipients: parse_recipients(&recipients),
+        cc,
+        bcc,
+        body_text,
+        body_html,
+        attachments,
+    })
+}
+
+/// Set one message's read state, or `message_not_found`. See docs/STATES.md,
+/// "Message flow".
+pub fn mark_read(state: &AppState, id: i64, read: bool) -> Result<(), CmdError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| CmdError::database("database lock poisoned"))?;
+
+    // `execute` reports rows changed, which is 0 for a missing id but also for
+    // a write that leaves the value unchanged, so check existence explicitly.
+    let exists = conn
+        .query_row("SELECT 1 FROM messages WHERE id = ?1", [id], |_| Ok(()))
+        .optional()
+        .map_err(|e| CmdError::database(format!("check message {id}: {e}")))?
+        .is_some();
+    if !exists {
+        return Err(CmdError::message_not_found(format!("message {id} not found")));
+    }
+
+    conn.execute(
+        "UPDATE messages SET is_read = ?2 WHERE id = ?1",
+        params![id, read],
+    )
+    .map_err(|e| CmdError::database(format!("mark message {id}: {e}")))?;
+    Ok(())
+}
+
+/// The attachment rows for one message, oldest first. `resend_attachment_id`
+/// is surfaced as `id`. See docs/DATA_MODEL.md, "Field mapping".
+fn read_attachments(conn: &Connection, message_id: i64) -> Result<Vec<AttachmentMeta>, CmdError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT resend_attachment_id, filename, content_type, content_disposition,
+                    content_id, size
+               FROM attachments
+              WHERE message_id = ?1
+              ORDER BY id",
+        )
+        .map_err(|e| CmdError::database(format!("prepare attachments: {e}")))?;
+    let rows = stmt
+        .query_map([message_id], |row| {
+            Ok(AttachmentMeta {
+                id: row.get(0)?,
+                filename: row.get(1)?,
+                content_type: row.get(2)?,
+                content_disposition: row.get(3)?,
+                content_id: row.get(4)?,
+                size: row.get(5)?,
+            })
+        })
+        .map_err(|e| CmdError::database(format!("read attachments: {e}")))?;
+
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| CmdError::database(format!("read attachment row: {e}")))
+}
+
+/// Parse the `recipients` JSON column. A malformed value yields an empty list.
+fn parse_recipients(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
 
 /// Fetch and store new inbound mail. Returns what changed, or a classified
@@ -967,6 +1140,148 @@ mod tests {
         assert!(!messages[1].has_attachments);
         assert!(messages[1].subject.is_none());
         assert!(!messages[0].is_read);
+    }
+
+    fn insert_message(state: &AppState, account_id: i64, resend_email_id: &str) -> i64 {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO messages
+               (account_id, resend_email_id, from_address, to_address, recipients, cc, bcc,
+                subject, body_text, body_html, received_at, is_read)
+             VALUES (?1, ?2, 'sender@example.com', 'jazz-hornet-42@example.com',
+                     '[\"jazz-hornet-42@example.com\",\"Quiet-Heron-7@example.com\"]',
+                     'c@example.com', 'b@example.com', 'Hello', 'plain text', '<p>hi</p>',
+                     '2026-12-06T10:00:00.000Z', 0)",
+            params![account_id, resend_email_id],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn read_flag(state: &AppState, id: i64) -> bool {
+        state
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT is_read FROM messages WHERE id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            != 0
+    }
+
+    #[test]
+    fn get_message_returns_every_documented_field_as_camel_case() {
+        let state = state_with("http://127.0.0.1:1", "get-full");
+        let account_id = add_account(&state, "jazz-hornet-42@example.com");
+        let message_id = insert_message(&state, account_id, "e_full");
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO attachments
+                   (resend_attachment_id, message_id, filename, content_type,
+                    content_disposition, content_id, size)
+                 VALUES ('att_1', ?1, 'note.pdf', 'application/pdf', 'attachment', '<cid@x>', 1234)",
+                [message_id],
+            )
+            .unwrap();
+        }
+
+        let full = get_message(&state, message_id).unwrap();
+
+        assert_eq!(full.id, message_id);
+        assert_eq!(full.account_id, account_id);
+        assert_eq!(full.from_address, "sender@example.com");
+        assert_eq!(full.to_address, "jazz-hornet-42@example.com");
+        assert_eq!(
+            full.recipients,
+            vec![
+                "jazz-hornet-42@example.com".to_string(),
+                "Quiet-Heron-7@example.com".to_string(),
+            ],
+            "recipients parsed from the JSON column"
+        );
+        assert_eq!(full.cc.as_deref(), Some("c@example.com"));
+        assert_eq!(full.bcc.as_deref(), Some("b@example.com"));
+        assert_eq!(full.subject.as_deref(), Some("Hello"));
+        assert_eq!(full.body_text.as_deref(), Some("plain text"));
+        assert_eq!(full.body_html.as_deref(), Some("<p>hi</p>"));
+        assert_eq!(full.received_at, "2026-12-06T10:00:00.000Z");
+        assert!(!full.is_read);
+        assert!(full.has_attachments);
+        assert_eq!(full.attachments.len(), 1);
+        let attachment = &full.attachments[0];
+        assert_eq!(attachment.id, "att_1", "resend_attachment_id surfaced as id");
+        assert_eq!(attachment.filename, "note.pdf");
+        assert_eq!(attachment.content_type.as_deref(), Some("application/pdf"));
+        assert_eq!(attachment.content_disposition.as_deref(), Some("attachment"));
+        assert_eq!(attachment.content_id.as_deref(), Some("<cid@x>"));
+        assert_eq!(attachment.size, Some(1234));
+
+        // The wire shape is camelCase, matching docs/DATA_MODEL.md.
+        let json = serde_json::to_value(&full).unwrap();
+        assert_eq!(json["accountId"], account_id);
+        assert_eq!(json["fromAddress"], "sender@example.com");
+        assert_eq!(json["toAddress"], "jazz-hornet-42@example.com");
+        assert_eq!(json["recipients"][0], "jazz-hornet-42@example.com");
+        assert_eq!(json["bodyText"], "plain text");
+        assert_eq!(json["bodyHtml"], "<p>hi</p>");
+        assert_eq!(json["isRead"], false);
+        assert_eq!(json["hasAttachments"], true);
+        assert_eq!(json["attachments"][0]["contentType"], "application/pdf");
+        assert_eq!(json["attachments"][0]["contentDisposition"], "attachment");
+        assert_eq!(json["attachments"][0]["contentId"], "<cid@x>");
+    }
+
+    #[test]
+    fn get_message_unknown_id_is_message_not_found() {
+        let state = state_with("http://127.0.0.1:1", "get-missing");
+
+        let error = get_message(&state, 999).unwrap_err();
+
+        assert_eq!(error.code, "message_not_found");
+    }
+
+    #[test]
+    fn a_text_only_message_has_no_html_and_keeps_the_text() {
+        let state = state_with("http://127.0.0.1:1", "text-only");
+        let account_id = add_account(&state, "jazz-hornet-42@example.com");
+        let message_id = {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO messages
+                   (account_id, resend_email_id, from_address, to_address, body_text, received_at)
+                 VALUES (?1, 'e_text', 'sender@example.com', 'jazz-hornet-42@example.com',
+                         'just text', '2026-12-06T10:00:00.000Z')",
+                [account_id],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+
+        let full = get_message(&state, message_id).unwrap();
+
+        assert!(full.body_html.is_none());
+        assert_eq!(full.body_text.as_deref(), Some("just text"));
+        assert!(full.attachments.is_empty());
+        assert!(!full.has_attachments);
+    }
+
+    #[test]
+    fn mark_read_sets_and_clears_and_errors_on_unknown() {
+        let state = state_with("http://127.0.0.1:1", "mark-read");
+        let account_id = add_account(&state, "jazz-hornet-42@example.com");
+        let message_id = insert_message(&state, account_id, "e_read");
+        assert!(!read_flag(&state, message_id), "a stored message starts unread");
+
+        mark_read(&state, message_id, true).unwrap();
+        assert!(read_flag(&state, message_id));
+
+        mark_read(&state, message_id, false).unwrap();
+        assert!(!read_flag(&state, message_id));
+
+        let error = mark_read(&state, 999, true).unwrap_err();
+        assert_eq!(error.code, "message_not_found");
     }
 }
 

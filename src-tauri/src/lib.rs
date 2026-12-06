@@ -71,6 +71,16 @@ fn list_messages(
 }
 
 #[tauri::command]
+fn get_message(state: State<'_, AppState>, id: i64) -> Result<mail::MessageFull, CmdError> {
+    mail::get_message(state.inner(), id)
+}
+
+#[tauri::command]
+fn mark_read(state: State<'_, AppState>, id: i64, read: bool) -> Result<(), CmdError> {
+    mail::mark_read(state.inner(), id, read)
+}
+
+#[tauri::command]
 async fn send_email(
     state: State<'_, AppState>,
     account_id: i64,
@@ -115,6 +125,8 @@ pub fn run() {
             add_account,
             delete_account,
             list_messages,
+            get_message,
+            mark_read,
             send_email,
             poll_now
         ])

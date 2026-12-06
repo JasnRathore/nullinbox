@@ -5,16 +5,20 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ComposeDialog } from "@/components/compose";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AccountSidebar } from "@/components/layout/account-sidebar";
+import { ReadingView } from "@/components/layout/reading-view";
 import { Button } from "@/components/ui/button";
 import { mail, paperclip, paperPlane, plus, reload, shieldWarning } from "@/lib/icons";
 import {
   addAccount,
   deleteAccount,
+  getMessage,
   listAccounts,
   listMessages,
+  markRead,
   pollNow,
   type Account,
   type CmdError,
+  type MessageFull,
   type MessageSummary,
   type PollAuthErrorPayload,
 } from "@/lib/tauri";
@@ -54,6 +58,14 @@ export function MailView() {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // The reading view is a separate view. Opening a message loads its full
+  // content and marks it read. See docs/DESIGN.md decision 9 and docs/STATES.md,
+  // "Message flow".
+  const [openMessageId, setOpenMessageId] = useState<number | null>(null);
+  const [openMessage, setOpenMessage] = useState<MessageFull | null>(null);
+  const [openMessageLoading, setOpenMessageLoading] = useState(false);
+  const [openMessageError, setOpenMessageError] = useState<string | null>(null);
 
   // The event listener reads the live selection without resubscribing.
   const selectedIdRef = useRef<number | null>(null);
@@ -158,6 +170,51 @@ export function MailView() {
     };
   }, [reloadMessages]);
 
+  // Switching accounts leaves the reading view for the mail list.
+  useEffect(() => {
+    setOpenMessageId(null);
+  }, [selectedId]);
+
+  // Load the open message's full content and mark it read.
+  useEffect(() => {
+    if (openMessageId == null) {
+      setOpenMessage(null);
+      setOpenMessageError(null);
+      setOpenMessageLoading(false);
+      return;
+    }
+    let active = true;
+    setOpenMessage(null);
+    setOpenMessageLoading(true);
+    setOpenMessageError(null);
+    getMessage(openMessageId)
+      .then((full) => {
+        if (!active) return;
+        setOpenMessage(full);
+        // Mark read on open; the list shows it read once the write succeeds.
+        void markRead(full.id, true)
+          .then(() => {
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === full.id ? { ...item, isRead: true } : item,
+              ),
+            );
+          })
+          .catch(() => {
+            // A failed mark-read must not hide the message; leave it unread.
+          });
+      })
+      .catch((err) => {
+        if (active) setOpenMessageError(messageOf(err, "Could not open the message."));
+      })
+      .finally(() => {
+        if (active) setOpenMessageLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [openMessageId]);
+
   const handleAdd = useCallback(async () => {
     setError(null);
     setAdding(true);
@@ -234,7 +291,14 @@ export function MailView() {
       />
 
       <section className="flex min-w-0 flex-1 flex-col">
-        {selected ? (
+        {selected && openMessageId != null ? (
+          <ReadingView
+            message={openMessage}
+            loading={openMessageLoading}
+            error={openMessageError}
+            onBack={() => setOpenMessageId(null)}
+          />
+        ) : selected ? (
           <>
             <header className="border-b px-6 py-4">
               <h1 className="truncate text-lg font-semibold">{selected.name}</h1>
@@ -318,54 +382,60 @@ export function MailView() {
                     {messages.map((message) => (
                       <li
                         key={message.id}
-                        className="flex items-start gap-3 px-6 py-3"
+                        className="flex items-start gap-2 py-3 pl-6 pr-6 hover:bg-accent/50"
                       >
-                        <span
-                          aria-hidden
-                          className={cn(
-                            "mt-2 size-2 shrink-0 rounded-full",
-                            message.isRead ? "bg-transparent" : "bg-primary",
+                        <button
+                          type="button"
+                          onClick={() => setOpenMessageId(message.id)}
+                          className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                        >
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "mt-2 size-2 shrink-0 rounded-full",
+                              message.isRead ? "bg-transparent" : "bg-primary",
+                            )}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline justify-between gap-3">
+                              <span
+                                className={cn(
+                                  "truncate text-sm",
+                                  message.isRead
+                                    ? "text-foreground"
+                                    : "font-semibold text-foreground",
+                                )}
+                              >
+                                {message.fromAddress}
+                              </span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {formatReceivedAt(message.receivedAt)}
+                              </span>
+                            </div>
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={cn(
+                                  "truncate text-sm",
+                                  message.isRead
+                                    ? "text-muted-foreground"
+                                    : "text-foreground",
+                                )}
+                              >
+                                {message.subject || "(no subject)"}
+                              </span>
+                              {message.hasAttachments ? (
+                                <Icon
+                                  icon={paperclip}
+                                  className="size-3.5 shrink-0 text-muted-foreground"
+                                  aria-label="Has attachments"
+                                />
+                              ) : null}
+                            </div>
+                          </div>
+                          {message.isRead ? null : (
+                            <span className="sr-only">Unread</span>
                           )}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline justify-between gap-3">
-                            <span
-                              className={cn(
-                                "truncate text-sm",
-                                message.isRead
-                                  ? "text-foreground"
-                                  : "font-semibold text-foreground",
-                              )}
-                            >
-                              {message.fromAddress}
-                            </span>
-                            <span className="shrink-0 text-xs text-muted-foreground">
-                              {formatReceivedAt(message.receivedAt)}
-                            </span>
-                          </div>
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span
-                              className={cn(
-                                "truncate text-sm",
-                                message.isRead
-                                  ? "text-muted-foreground"
-                                  : "text-foreground",
-                              )}
-                            >
-                              {message.subject || "(no subject)"}
-                            </span>
-                            {message.hasAttachments ? (
-                              <Icon
-                                icon={paperclip}
-                                className="size-3.5 shrink-0 text-muted-foreground"
-                                aria-label="Has attachments"
-                              />
-                            ) : null}
-                          </div>
-                        </div>
-                        {message.isRead ? null : (
-                          <span className="sr-only">Unread</span>
-                        )}
+                        </button>
                       </li>
                     ))}
                   </ul>

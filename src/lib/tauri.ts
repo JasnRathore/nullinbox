@@ -45,6 +45,27 @@ export interface MessageSummary {
   hasAttachments: boolean;
 }
 
+/** One attachment's metadata. `id` is the Resend attachment id. */
+export interface AttachmentMeta {
+  id: string;
+  filename: string;
+  contentType: string | null;
+  contentDisposition: string | null;
+  contentId: string | null;
+  size: number | null;
+}
+
+/** A message's full content: the summary plus its body and attachments. */
+export interface MessageFull extends MessageSummary {
+  toAddress: string;
+  recipients: string[];
+  cc: string | null;
+  bcc: string | null;
+  bodyText: string | null;
+  bodyHtml: string | null;
+  attachments: AttachmentMeta[];
+}
+
 /** The payload of the `mail-refresh` event. */
 export interface MailRefreshPayload {
   accountId: number | null;
@@ -93,6 +114,16 @@ export function deleteAccount(id: number): Promise<void> {
 /** The messages for one account, newest first. */
 export function listMessages(accountId: number): Promise<MessageSummary[]> {
   return invoke<MessageSummary[]>("list_messages", { accountId });
+}
+
+/** One message's full content. Errors `message_not_found` for an unknown id. */
+export function getMessage(id: number): Promise<MessageFull> {
+  return invoke<MessageFull>("get_message", { id });
+}
+
+/** Set one message's read state. Errors `message_not_found` for an unknown id. */
+export function markRead(id: number, read: boolean): Promise<void> {
+  return invoke<void>("mark_read", { id, read });
 }
 
 /**
