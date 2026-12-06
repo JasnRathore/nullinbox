@@ -6,7 +6,7 @@ nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 des
 
 - Add accounts. Each account mints a fresh address: a random word-pair plus a number, for example `jazz-hornet-42@example.com`. Minting is local, so no provisioning call is needed.
 - Account switcher sidebar.
-- Mail list, newest first.
+- Mail list, newest first. The mail list is the list of messages for the selected account.
 - Reading view. Reading opens as a separate view.
 - Compose and send.
 - Mark read and delete. Deletes are permanent, require confirmation, and apply to accounts as well as messages.
@@ -37,7 +37,7 @@ These are out of scope for v1:
 - SQLite via `rusqlite`.
 - Resend API for sending and receiving.
 
-The Resend API key lives only in the Rust process. It never reaches the JavaScript frontend.
+The frontend collects the Resend API key once in the setup UI and hands it to Rust; Rust retains and uses it, and the frontend never reads it back or stores it.
 
 ## Quick start
 

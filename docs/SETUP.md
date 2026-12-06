@@ -4,7 +4,7 @@ nullinbox is a desktop email client that sends and receives mail through the Res
 
 ## 1. Create a Resend account and get an API key
 
-Sign up for a Resend account at resend.com. Create an API key from the dashboard. Create the key with the Full access scope (`full_access`) so the app can both send mail and read received mail. A Sending access key (`sending_access`) is send-only. It is rejected when the app lists received mail, and the setup screen shows an error. After setup, verify receive access by sending a test message to a minted address and confirming it appears within 30 seconds; if it does not, the key lacks receive permission or the domain is not verified. Resend API keys start with `re_...`. Keep the key private.
+Sign up for a Resend account at resend.com. Create an API key from the dashboard. Create the key with the Full access scope (`full_access`) so the app can both send mail and read received mail. A Sending access key (`sending_access`) is send-only. It is rejected when the app lists received mail, and the setup screen shows an error. After setup, verify receive access by sending a test message to a minted address and confirming it appears within 30 seconds; if it does not, the key lacks receive permission or the domain is not verified. Resend API keys start with `re_...`. Keep the key private. The app rejects a key that is empty, contains whitespace, or does not start with `re_` before storing it.
 
 ## 2. Verify the domain
 
@@ -33,7 +33,7 @@ The app polls Resend every 30 seconds from a background Rust task. That is well 
 The Resend free tier has these limits:
 
 - 3,000 emails per month.
-- 100 emails per day. Sent and received both count.
+- 100 emails per day, with sent and received counted together. Verify the current numbers at the pricing page.
 - 3 domains.
 - 10 requests per second.
 - 30-day data retention on all plans.
