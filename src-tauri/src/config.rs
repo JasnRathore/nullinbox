@@ -1,0 +1,315 @@
+use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
+
+use crate::error::CmdError;
+use crate::state::AppState;
+
+/// Where the effective API key and domain come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfigSource {
+    Env,
+    Sqlite,
+}
+
+/// The effective config. `stored_*` mirror the `config` table; `env_*` are set
+/// only when both `RESEND_KEY` and `DOMAIN` are present and valid. The effective
+/// values come from the environment when the override is active, else from the
+/// stored values. See docs/ARCHITECTURE.md, "Configuration precedence".
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub stored_api_key: Option<String>,
+    pub stored_domain: Option<String>,
+    pub env_api_key: Option<String>,
+    pub env_domain: Option<String>,
+}
+
+impl Config {
+    pub fn source(&self) -> ConfigSource {
+        if self.env_api_key.is_some() && self.env_domain.is_some() {
+            ConfigSource::Env
+        } else {
+            ConfigSource::Sqlite
+        }
+    }
+
+    pub fn api_key(&self) -> Option<&str> {
+        match self.source() {
+            ConfigSource::Env => self.env_api_key.as_deref(),
+            ConfigSource::Sqlite => self.stored_api_key.as_deref(),
+        }
+    }
+
+    pub fn domain(&self) -> Option<&str> {
+        match self.source() {
+            ConfigSource::Env => self.env_domain.as_deref(),
+            ConfigSource::Sqlite => self.stored_domain.as_deref(),
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.api_key().is_some() && self.domain().is_some()
+    }
+}
+
+/// The payload of `get_setup_status`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStatus {
+    pub configured: bool,
+    pub domain: Option<String>,
+    pub config_source: ConfigSource,
+}
+
+/// Build the effective config at startup: read the stored values from the
+/// `config` table, then layer the environment override on top.
+pub fn init_config(conn: &Connection) -> Result<Config, CmdError> {
+    Ok(Config {
+        stored_api_key: read_value(conn, "api_key")?,
+        stored_domain: read_value(conn, "domain")?,
+        env_api_key: validated_env_api_key(),
+        env_domain: validated_env_domain(),
+    })
+}
+
+pub fn setup_status(state: &AppState) -> Result<SetupStatus, CmdError> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| CmdError::database("config lock poisoned"))?;
+    Ok(SetupStatus {
+        configured: cfg.is_configured(),
+        domain: cfg.domain().map(str::to_string),
+        config_source: cfg.source(),
+    })
+}
+
+/// Validate and persist the API key and domain, then update the in-memory
+/// effective config. Under an active `.env` override the effective values do not
+/// change; the stored values become effective once the override is removed.
+pub fn save_config(state: &AppState, api_key: String, domain: String) -> Result<(), CmdError> {
+    let api_key = validate_api_key(&api_key)?;
+    let domain = validate_domain(&domain)?;
+
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| CmdError::database("database lock poisoned"))?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| CmdError::config(format!("begin config write: {e}")))?;
+        write_value(&tx, "api_key", &api_key)?;
+        write_value(&tx, "domain", &domain)?;
+        tx.commit()
+            .map_err(|e| CmdError::config(format!("commit config write: {e}")))?;
+    }
+
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| CmdError::database("config lock poisoned"))?;
+    cfg.stored_api_key = Some(api_key);
+    cfg.stored_domain = Some(domain);
+    Ok(())
+}
+
+fn read_value(conn: &Connection, key: &str) -> Result<Option<String>, CmdError> {
+    conn.query_row("SELECT value FROM config WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .map_err(|e| CmdError::database(format!("read config {key}: {e}")))
+}
+
+fn write_value(conn: &Connection, key: &str, value: &str) -> Result<(), CmdError> {
+    conn.execute(
+        "INSERT INTO config (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| CmdError::config(format!("write config {key}: {e}")))?;
+    Ok(())
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn validated_env_api_key() -> Option<String> {
+    let raw = env_value("RESEND_KEY")?;
+    match validate_api_key(&raw) {
+        Ok(key) => Some(key),
+        Err(e) => {
+            eprintln!("nullinbox: ignoring RESEND_KEY: {}", e.message);
+            None
+        }
+    }
+}
+
+fn validated_env_domain() -> Option<String> {
+    let raw = env_value("DOMAIN")?;
+    match validate_domain(&raw) {
+        Ok(domain) => Some(domain),
+        Err(e) => {
+            eprintln!("nullinbox: ignoring DOMAIN: {}", e.message);
+            None
+        }
+    }
+}
+
+/// A key must be non-empty, contain no whitespace, and start with `re_`.
+pub fn validate_api_key(raw: &str) -> Result<String, CmdError> {
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(CmdError::invalid_api_key("API key is empty"));
+    }
+    if key.chars().any(char::is_whitespace) {
+        return Err(CmdError::invalid_api_key("API key must not contain whitespace"));
+    }
+    if !key.starts_with("re_") {
+        return Err(CmdError::invalid_api_key("API key must start with re_"));
+    }
+    Ok(key.to_string())
+}
+
+/// Trim, strip one trailing dot, lowercase, then validate as a DNS name:
+/// at least one dot, labels of 1..=63 ASCII letters/digits/hyphens with no
+/// leading or trailing hyphen, and a total length of at most 253. This matches
+/// the regular expression and length rule in docs/DESIGN.md, decision 5.
+pub fn validate_domain(raw: &str) -> Result<String, CmdError> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    let domain = trimmed.to_lowercase();
+
+    if domain.is_empty() {
+        return Err(CmdError::invalid_domain("Domain is empty"));
+    }
+    if !domain.is_ascii() {
+        return Err(CmdError::invalid_domain(
+            "Domain must be ASCII (punycode for internationalized names)",
+        ));
+    }
+    if domain.len() > 253 {
+        return Err(CmdError::invalid_domain("Domain is longer than 253 characters"));
+    }
+
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return Err(CmdError::invalid_domain("Domain must contain at least one dot"));
+    }
+    for label in labels {
+        if label.is_empty() {
+            return Err(CmdError::invalid_domain("Domain has an empty label"));
+        }
+        if label.len() > 63 {
+            return Err(CmdError::invalid_domain("Domain label is longer than 63 characters"));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(CmdError::invalid_domain(
+                "Domain label must not start or end with a hyphen",
+            ));
+        }
+        if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(CmdError::invalid_domain("Domain label contains invalid characters"));
+        }
+    }
+
+    Ok(domain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_valid_examples() {
+        assert_eq!(validate_domain("Example.COM").unwrap(), "example.com");
+        assert_eq!(validate_domain("  example.com.  ").unwrap(), "example.com");
+        assert_eq!(validate_domain("inbound.example.com").unwrap(), "inbound.example.com");
+        assert_eq!(validate_domain("a-b.co").unwrap(), "a-b.co");
+    }
+
+    #[test]
+    fn domain_invalid_examples() {
+        assert!(validate_domain("").is_err());
+        assert!(validate_domain("example").is_err()); // no dot
+        assert!(validate_domain("example.").is_err());
+        assert!(validate_domain(".example.com").is_err()); // empty label
+        assert!(validate_domain("exa mple.com").is_err()); // space
+        assert!(validate_domain("exa_mple.com").is_err()); // underscore
+        assert!(validate_domain("-example.com").is_err());
+        assert!(validate_domain("example-.com").is_err());
+        assert!(validate_domain("exämple.com").is_err()); // non-ASCII
+        assert!(validate_domain(&("a".repeat(64) + ".com")).is_err());
+    }
+
+    #[test]
+    fn api_key_examples() {
+        assert_eq!(validate_api_key("  re_abc123  ").unwrap(), "re_abc123");
+        assert!(validate_api_key("").is_err());
+        assert!(validate_api_key("abc").is_err());
+        assert!(validate_api_key("re_ab c").is_err());
+    }
+
+    fn empty_config() -> Config {
+        Config {
+            stored_api_key: None,
+            stored_domain: None,
+            env_api_key: None,
+            env_domain: None,
+        }
+    }
+
+    #[test]
+    fn env_override_precedence() {
+        let mut cfg = empty_config();
+        cfg.stored_api_key = Some("re_stored".into());
+        cfg.stored_domain = Some("stored.example.com".into());
+        assert_eq!(cfg.source(), ConfigSource::Sqlite);
+        assert_eq!(cfg.api_key(), Some("re_stored"));
+
+        // Both env vars present -> env wins.
+        cfg.env_api_key = Some("re_env".into());
+        cfg.env_domain = Some("env.example.com".into());
+        assert_eq!(cfg.source(), ConfigSource::Env);
+        assert_eq!(cfg.api_key(), Some("re_env"));
+        assert_eq!(cfg.domain(), Some("env.example.com"));
+
+        // Only one env var -> override not active, stored values apply.
+        cfg.env_domain = None;
+        assert_eq!(cfg.source(), ConfigSource::Sqlite);
+        assert_eq!(cfg.domain(), Some("stored.example.com"));
+    }
+
+    #[test]
+    fn save_config_persists_to_table_and_updates_effective() {
+        let path = std::env::temp_dir().join(format!("nullinbox-cfg-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::db::open(&path).unwrap();
+        let state = AppState::new(conn, empty_config());
+
+        assert!(!setup_status(&state).unwrap().configured);
+
+        save_config(&state, "re_persist".into(), "Example.COM.".into()).unwrap();
+
+        let status = setup_status(&state).unwrap();
+        assert!(status.configured);
+        assert_eq!(status.domain.as_deref(), Some("example.com"));
+        assert_eq!(status.config_source, ConfigSource::Sqlite);
+
+        // Values are written to the config table, so a restart reloads them.
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(read_value(&conn, "api_key").unwrap().as_deref(), Some("re_persist"));
+            assert_eq!(read_value(&conn, "domain").unwrap().as_deref(), Some("example.com"));
+        }
+
+        // An invalid save is rejected and leaves the stored values untouched.
+        assert!(save_config(&state, "bad".into(), "example.com".into()).is_err());
+        assert!(save_config(&state, "re_x".into(), "no-dot".into()).is_err());
+        assert_eq!(setup_status(&state).unwrap().domain.as_deref(), Some("example.com"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+}
