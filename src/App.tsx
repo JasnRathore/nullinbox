@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 
+import { MailView } from "@/components/layout/mail-view";
 import { SetupScreen } from "@/components/setup-screen";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { mail } from "@/lib/icons";
-import { getSetupStatus, type ConfigSource, type SetupStatus } from "@/lib/tauri";
+import { getSetupStatus, type SetupStatus } from "@/lib/tauri";
 
 /**
- * App shell: routes between the setup screen and the mail view based on
- * `get_setup_status`. The theme is owned by `ThemeProvider`. The mail view
- * itself arrives in a later slice; the configured branch is a placeholder
- * until then.
+ * App shell: routes between the setup screen and the configured mail view based
+ * on `get_setup_status`. The theme is owned by `ThemeProvider`.
  */
 function App() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
@@ -44,10 +43,7 @@ function App() {
         ) : status === null ? (
           <Centered className="text-muted-foreground">Loading...</Centered>
         ) : status.configured ? (
-          <ConfiguredPlaceholder
-            domain={status.domain}
-            source={status.configSource}
-          />
+          <MailView />
         ) : (
           <SetupScreen onConfigured={refresh} />
         )}
@@ -66,31 +62,6 @@ function Centered({
   return (
     <div className={`flex h-full items-center justify-center p-8 text-sm ${className ?? ""}`}>
       {children}
-    </div>
-  );
-}
-
-function ConfiguredPlaceholder({
-  domain,
-  source,
-}: {
-  domain: string | null;
-  source: ConfigSource;
-}) {
-  return (
-    <div className="flex h-full items-center justify-center p-8">
-      <div className="max-w-sm space-y-2 text-center">
-        <Icon icon={mail} className="mx-auto size-10 text-primary" />
-        <h1 className="text-xl font-semibold tracking-tight">
-          Configuration ready
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Domain{" "}
-          <span className="font-medium text-foreground">{domain}</span> is
-          configured (source: {source}). The mail list and accounts arrive in the
-          next slices.
-        </p>
-      </div>
     </div>
   );
 }

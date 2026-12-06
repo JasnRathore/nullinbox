@@ -1,3 +1,4 @@
+mod accounts;
 mod config;
 mod db;
 mod error;
@@ -5,6 +6,7 @@ mod state;
 
 use tauri::{Manager, State};
 
+use accounts::Account;
 use config::{Settings, SetupStatus};
 use error::CmdError;
 use state::AppState;
@@ -29,6 +31,21 @@ fn set_theme(state: State<'_, AppState>, theme: String) -> Result<(), CmdError> 
     config::set_theme(state.inner(), &theme)
 }
 
+#[tauri::command]
+fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, CmdError> {
+    accounts::list_accounts(state.inner())
+}
+
+#[tauri::command]
+fn add_account(state: State<'_, AppState>) -> Result<Account, CmdError> {
+    accounts::add_account(state.inner())
+}
+
+#[tauri::command]
+fn delete_account(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    accounts::delete_account(state.inner(), id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Development convenience: a `.env` at the repo root supplies RESEND_KEY and
@@ -49,7 +66,10 @@ pub fn run() {
             get_setup_status,
             save_config,
             get_settings,
-            set_theme
+            set_theme,
+            list_accounts,
+            add_account,
+            delete_account
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

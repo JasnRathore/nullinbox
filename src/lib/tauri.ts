@@ -27,6 +27,13 @@ export interface Settings {
   theme: Theme;
 }
 
+export interface Account {
+  id: number;
+  address: string;
+  name: string;
+  createdAt: string;
+}
+
 export function getSetupStatus(): Promise<SetupStatus> {
   return invoke<SetupStatus>("get_setup_status");
 }
@@ -41,4 +48,16 @@ export function getSettings(): Promise<Settings> {
 
 export function setTheme(theme: Theme): Promise<void> {
   return invoke<void>("set_theme", { theme });
+}
+
+export function listAccounts(): Promise<Account[]> {
+  return invoke<Account[]>("list_accounts");
+}
+
+export function addAccount(): Promise<Account> {
+  return invoke<Account>("add_account");
+}
+
+export function deleteAccount(id: number): Promise<void> {
+  return invoke<void>("delete_account", { id });
 }

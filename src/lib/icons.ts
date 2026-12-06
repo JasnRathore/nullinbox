@@ -4,4 +4,6 @@
 export { default as mail } from "@iconify-icons/coolicons/mail";
 export { default as monitor } from "@iconify-icons/coolicons/monitor";
 export { default as moon } from "@iconify-icons/coolicons/moon";
+export { default as plus } from "@iconify-icons/coolicons/plus";
 export { default as sun } from "@iconify-icons/coolicons/sun";
+export { default as trash } from "@iconify-icons/coolicons/trash";

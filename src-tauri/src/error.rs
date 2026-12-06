@@ -41,6 +41,14 @@ impl CmdError {
     pub fn invalid_theme(message: impl Into<String>) -> Self {
         Self::new("invalid_theme", message)
     }
+
+    pub fn account_not_found(message: impl Into<String>) -> Self {
+        Self::new("account_not_found", message)
+    }
+
+    pub fn mint_collision(message: impl Into<String>) -> Self {
+        Self::new("mint_collision", message)
+    }
 }
 
 impl std::fmt::Display for CmdError {
