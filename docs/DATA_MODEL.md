@@ -42,6 +42,7 @@ CREATE TABLE messages (
 
 CREATE TABLE attachments (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  resend_attachment_id TEXT NOT NULL,
   message_id   INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   filename     TEXT NOT NULL,
   content_type TEXT,
@@ -114,6 +115,7 @@ interface MessageFull extends MessageSummary {
 }
 
 interface AttachmentMeta {
+  id: string;
   filename: string;
   contentType: string | null;
   contentDisposition: string | null;
@@ -127,7 +129,7 @@ interface AttachmentMeta {
 - `Account` maps to `accounts`. `id` maps to `id`, `address` to `address`, `name` to `name`, and `createdAt` to `created_at`. All `accounts` fields are non-null.
 - `MessageSummary` maps to `messages`. `accountId` maps to `account_id`, `fromAddress` to `from_address`, `subject` to `subject`, `receivedAt` to `received_at`, and `isRead` to `is_read`. The database stores `is_read` as 0 or 1. `hasAttachments` is derived from the presence of rows in `attachments` for the message. `subject` is nullable; `accountId`, `fromAddress`, `receivedAt`, and `isRead` are non-null.
 - `MessageFull` extends `MessageSummary` with the rest of `messages`: `toAddress` maps to the matched `to_address`, `recipients` to the JSON `recipients` column, `cc` to `cc`, `bcc` to `bcc`, `bodyText` to `body_text`, and `bodyHtml` to `body_html`. `cc`, `bcc`, `bodyText`, and `bodyHtml` are nullable; `toAddress` is non-null. `attachments` holds the message's rows in `attachments`.
-- `AttachmentMeta` maps to `attachments`. `filename` maps to `filename`, `contentType` to `content_type`, `contentDisposition` to `content_disposition`, `contentId` to `content_id`, and `size` to `size`. `filename` is non-null; `contentType`, `contentDisposition`, `contentId`, and `size` are nullable.
+- `AttachmentMeta` maps to `attachments`. `id` maps to `resend_attachment_id`, `filename` maps to `filename`, `contentType` to `content_type`, `contentDisposition` to `content_disposition`, `contentId` to `content_id`, and `size` to `size`. `filename` is non-null; `contentType`, `contentDisposition`, `contentId`, and `size` are nullable.
 
 Timestamps (`created_at`, `received_at`, and `applied_at`) are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 
@@ -137,7 +139,7 @@ The Rust command structs serialize with `#[serde(rename_all = "camelCase")]` to 
 
 ### Resend to SQLite mapping
 
-An inbound Resend email maps to the `messages` row as follows. A missing optional field is stored as `NULL`. The fields `id`, `from`, `to`, and `created_at` are required: a received email that omits any of them is skipped and logged, because the row cannot be created without it. Before storing, `mail.rs` validates the required fields: `id` is non-empty, `from` contains `@`, `to` is a non-empty array whose entries contain `@`, and `created_at` parses as ISO 8601. An object that fails validation is skipped and logged with the Resend `id` when present, the failing field, and the reason. An attachment without an `id` is skipped and logged on its own. `recipients` is always a JSON array and defaults to `[]`.
+An inbound Resend email maps to the `messages` row as follows. A missing optional field is stored as `NULL`. `body_html` is stored only after ammonia sanitization, whose allowlist is in Storage notes. The fields `id`, `from`, `to`, and `created_at` are required: a received email that omits any of them is skipped and logged, because the row cannot be created without it. Before storing, `mail.rs` validates the required fields: `id` is non-empty, `from` contains `@`, `to` is a non-empty array whose entries contain `@`, and `created_at` parses as ISO 8601. An object that fails validation is skipped and logged with the Resend `id` when present, the failing field, and the reason. An attachment without an `id` is skipped and logged on its own. `recipients` is always a JSON array and defaults to `[]`.
 
 - `id` (the receive object's identifier) maps to `resend_email_id`
 - `from` maps to `from_address`
@@ -150,7 +152,7 @@ An inbound Resend email maps to the `messages` row as follows. A missing optiona
 - `message_id` maps to `message_id`
 - `headers` maps to `headers`, as JSON
 - `created_at` maps to `received_at`, converted to ISO 8601 UTC
-- `attachments[]` maps to one row per attachment in `attachments`. Each entry provides `id`, `filename`, `content_type`, `content_disposition`, `content_id`, and `size`.
+- `attachments[]` maps to one row per attachment in `attachments`. Each entry provides `id` (stored as `resend_attachment_id`), `filename`, `content_type`, `content_disposition`, `content_id`, and `size`. The `download_url` and `expires_at` fields are not stored.
 
 ### Field validation
 
@@ -166,6 +168,6 @@ Optional fields never invalidate the message. A malformed optional value is stor
 ## Storage notes
 
 - Bodies: `body_text` holds the plain-text body. `body_html` holds the sanitized HTML body, sanitized with the `ammonia` crate in `mail.rs` before the insert. The allowlist keeps text structure (paragraphs, line breaks, lists, headings, emphasis, strikethrough, blockquotes, links, and basic tables) and strips `script`, `style`, `iframe`, event-handler attributes, and all inline `style` attributes. Remote images are blocked: `<img>`, `<picture>`, and `<source>` elements are removed, and every `src`, `srcset`, `poster`, and CSS `url()` is rejected. Links are kept only for `http`, `https`, and `mailto` URLs and get `rel="noopener noreferrer"`; any other scheme is stripped. Malformed HTML is repaired by the parser before sanitizing. Plain text is shown as fallback.
-- Attachments: v1 stores metadata only (`filename`, `content_type`, `content_disposition`, `content_id`, `size`). There is no download and no preview. Raw attachment bytes stay out of the app.
+- Attachments: v1 stores metadata only including the Resend attachment id (`resend_attachment_id`, `filename`, `content_type`, `content_disposition`, `content_id`, `size`). There is no download and no preview. Raw attachment bytes stay out of the app.
 - Timestamps: `created_at`, `received_at`, and `applied_at` are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 - Read state: `is_read` defaults to 0, so a stored message starts unread. Opening a message sets it to 1.

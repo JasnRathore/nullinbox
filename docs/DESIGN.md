@@ -1,6 +1,6 @@
 # nullinbox: product design
 
-This document records the design tree for nullinbox. It lists every settled decision and the reasoning behind each one, plus the experience-first principle, the core loop, and what stays out of v1.
+This document records the design tree for nullinbox. It lists every settled decision and the reasoning behind each one, plus the experience-first principle, the core loop, and the out-of-scope list for v1.
 
 Back to the [project overview](../README.md).
 
@@ -46,7 +46,7 @@ Why: a single local file needs no database server and no network. It matches the
 
 ### 5. Domain: the root domain the user owns
 
-The app asks for the root domain the user owns. The app trims whitespace, strips one trailing dot, lowercases the domain, and validates it as a DNS name: at least one dot, each label 1 to 63 characters of letters, digits, or hyphens, no label starting or ending with a hyphen, no empty labels, and a total length of at most 253 characters. Internationalized names must be given in ASCII punycode; non-ASCII input is rejected with an error. DNS records are set in the Resend dashboard, outside the app. The caveat: putting Resend's MX record at the root routes all mail for that domain through Resend and replaces any existing mailbox there.
+The app asks for the root domain the user owns. The app trims whitespace, strips one trailing dot, lowercases the domain, and validates it as a DNS name: at least one dot, each label 1 to 63 characters of letters, digits, or hyphens, no label starting or ending with a hyphen, no empty labels, and a total length of at most 253 characters. Internationalized names must be given in ASCII punycode; non-ASCII input is rejected with an error. DNS records are set in the Resend dashboard, outside the app. The caveat: putting Resend's MX record at the root routes all mail for that domain through Resend and replaces any existing mailbox there. Receiving also needs the domain's MX record pointed at Resend, which is separate from verifying the domain for sending; a verified sending domain is not by itself a working receiving route.
 
 Why: Resend verifies a domain the user owns and then accepts mail for any address on it. The user should pick a domain reserved for nullinbox, and the setup flow must say so.
 

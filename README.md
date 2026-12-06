@@ -1,6 +1,6 @@
 # nullinbox
 
-nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 desktop app. You add multiple accounts and switch between them. Adding an account mints a brand-new working email address on a domain you own, for example `jazz-hornet-42@example.com`. That address can send and receive. All email plumbing runs through the Resend API.
+nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 desktop app. You add multiple accounts and switch between them. Adding an account mints a brand-new working email address on a domain you own, for example `jazz-hornet-42@example.com`. Minting is local: a CSPRNG picks the words and the number, and no provisioning call is made. That address can send and receive. All email plumbing runs through the Resend API.
 
 ## Features
 
@@ -16,7 +16,7 @@ nullinbox is a desktop email client, Gmail/Outlook-style, built as a Tauri 2 des
 - HTML bodies are sanitized. Scripts are stripped, and remote images are blocked by default. Plain text is shown as a fallback.
 - Attachment metadata only: filename, content type, disposition, size, and content-id. Raw attachment bytes stay out of the app.
 
-Resend's limits and data retention change over time, so treat any numbers here as non-authoritative and check the current values at https://resend.com/pricing before release. As of the last check, the free tier was 3,000 emails per month and 100 per day, sent and received counted together, up to 3 domains, and 10 requests per second, with 30-day retention on all plans.
+Resend's limits and data retention change over time, so treat any numbers here as non-authoritative and check the current values at https://resend.com/pricing before release. As of December 2026, the free tier was 3,000 emails per month and 100 per day, sent and received counted together, up to 3 domains, and 10 requests per second, with 30-day retention on all plans.
 
 ## Future work
 
@@ -98,7 +98,7 @@ npm scripts from `package.json`:
   - `send.rs`: compose and send via Resend.
   - `poll.rs`: the background 30-second poll loop.
   - `resend.rs`: the thin Resend API client.
-- `docs/` contains the architecture, design, data model, setup, and state machine docs.
+- `docs/` contains the architecture, design, data model, setup, and states docs.
 
 ## Docs
 

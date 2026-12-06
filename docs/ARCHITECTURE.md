@@ -35,7 +35,7 @@ See [DATA_MODEL.md](./DATA_MODEL.md) for the schema and the shared types, and [S
 
 ## Migrations
 
-`db.rs` creates the `schema_migrations` table, then applies numbered migrations at startup inside a single transaction and records each one. Migrations are forward-only; there are no down migrations in v1. Migration 1's SQL is exactly the schema block in [DATA_MODEL.md](./DATA_MODEL.md), the `config`, `accounts`, `messages`, and `attachments` tables, the two indexes, and `INSERT INTO schema_migrations (version) VALUES (1)`.
+`db.rs` creates the `schema_migrations` table, then applies numbered migrations at startup inside a single transaction and records each one. Migrations are forward-only; there are no down migrations in v1. Migration 1's SQL is exactly the schema block in [DATA_MODEL.md](./DATA_MODEL.md), the `config`, `accounts`, `messages`, and `attachments` tables, the two indexes, and `INSERT INTO schema_migrations (version) VALUES (1)`. `db.rs` creates `schema_migrations` before migration 1 runs.
 
 ## Tauri command surface
 
@@ -99,16 +99,16 @@ The `Account`, `MessageSummary`, and `MessageFull` types are defined in [DATA_MO
 
 ## Polling loop
 
-`lib.rs` spawns the poll task at startup. The loop runs every 30 seconds. Each cycle requests `GET /emails/receiving?limit=100`, newest first, then follows the `has_more` flag by passing `after=<last id>` until `has_more` is false. It also stops early on a page where every id is already stored. The poll relies on the unique `resend_email_id` insert for idempotency.
+`lib.rs` spawns the poll task at startup. The loop runs every 30 seconds. Each cycle requests `GET /emails/receiving?limit=100`, newest first, then follows the `has_more` flag by passing `after=<last id>` until `has_more` is false. It also stops early on a page whose every message id is already stored locally. The poll relies on the unique `resend_email_id` insert for idempotency.
 
 1. `poll.rs` calls `mail.rs` to list received emails from Resend.
 2. `mail.rs` inspects every recipient in each message's `to` array, lowercased and trimmed, and keeps the message only if some recipient matches a minted account. When several recipients match different accounts, the account of the first matching recipient wins (first-match tie-break). Everything else is dropped silently. This is the foreign-mail rule, detailed in [DATA_MODEL.md](./DATA_MODEL.md).
-3. For each kept message, `mail.rs` calls `GET /emails/receiving/{id}` once to fetch the body and headers, then stores the row with `INSERT OR IGNORE` keyed on the unique `resend_email_id`. Missing optional fields are stored as `NULL`.
+3. For each kept message, `mail.rs` calls `GET /emails/receiving/{id}` once to fetch the body and headers, then stores the row with `INSERT OR IGNORE` keyed on the unique `resend_email_id`. If that detail call fails, the message is not stored this cycle and is retried on a later cycle; the unique id keeps the retry idempotent. Missing optional fields are stored as `NULL`.
 4. `poll.rs` emits a `mail-refresh` event after the poll finishes.
 
 `poll_now()` triggers the same loop manually from Settings. Polls are single-flight: a boolean flag in `AppState` guards the loop so only one poll runs at a time, a trigger during a running poll is coalesced into it, and the command returns immediately; the frontend still receives the `mail-refresh` event only when the in-flight poll finishes. The loop state machine is in [STATES.md](./STATES.md).
 
-Failures are classified. A network or DNS error, a timeout, an HTTP 5xx, an HTTP 429, or an HTTP 408 is transient: the loop logs it and retries on the next 30 s cycle without tight-looping. An HTTP 401 or 403 means the key is bad or missing: the loop emits an auth-error event and pauses in NeedsAttention until settings change. Any other 4xx, that is not 401 or 403, is logged and skipped for that cycle without pausing. The Polling, Retrying, and NeedsAttention states are in [STATES.md](./STATES.md). In short, a successful poll returns to Idle, a transient failure passes through Retrying, and a bad key parks in NeedsAttention.
+Failures are classified. A network or DNS error, a timeout, an HTTP 5xx, an HTTP 429, or an HTTP 408 is transient: the loop logs it and retries on the next 30 s cycle without tight-looping. An HTTP 401 or 403 means the key is bad or missing: the loop emits an auth-error event and pauses in NeedsAttention until settings change. Any other 4xx, that is not 401 or 403, is logged and skipped for that cycle without pausing. The Polling, Retrying, and NeedsAttention states are in [STATES.md](./STATES.md). In short, a successful poll returns to Idle, a transient failure passes through Retrying, and a bad key parks in NeedsAttention. A boolean flag in `AppState` keeps the loop single-flight, so the transitions are safe.
 
 ## Events
 
