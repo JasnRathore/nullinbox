@@ -2,10 +2,12 @@ mod accounts;
 mod config;
 mod db;
 mod error;
+mod hono;
 mod mail;
 mod poll;
 mod resend;
 mod send;
+mod session;
 mod state;
 
 #[cfg(test)]
@@ -14,13 +16,44 @@ mod testing;
 use tauri::{AppHandle, Manager, State};
 
 use accounts::Account;
-use config::{Settings, SetupStatus};
+use config::{AuthStatus, Settings, SetupStatus};
 use error::CmdError;
+use session::SessionStore;
 use state::AppState;
 
 #[tauri::command]
 fn get_setup_status(state: State<'_, AppState>) -> Result<SetupStatus, CmdError> {
     config::setup_status(state.inner())
+}
+
+#[tauri::command]
+fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
+    config::auth_status(state.inner())
+}
+
+/// Log in against Hono, persist the returned session token, store the login
+/// domain, and start a poll. Returns the new auth status; the password is
+/// never stored. See docs/ARCHITECTURE.md, "Authentication flow".
+#[tauri::command]
+async fn login(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    username: String,
+    password: String,
+) -> Result<AuthStatus, CmdError> {
+    let response =
+        hono::login(&state.http, &state.hono_origin, &username, &password).await?;
+    state.set_session(response.token)?;
+    config::set_domain(state.inner(), response.domain)?;
+    state.resume_polling();
+    poll::poll_now(state.inner(), &app);
+    config::auth_status(state.inner())
+}
+
+/// Delete the stored session token. Accounts and messages stay on the device.
+#[tauri::command]
+fn logout(state: State<'_, AppState>) -> Result<(), CmdError> {
+    config::logout(state.inner())
 }
 
 #[tauri::command]
@@ -116,13 +149,28 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let conn = db::open(&data_dir.join("nullinbox.db"))?;
             let config = config::init_config(&conn)?;
-            app.manage(AppState::new(conn, config));
+            // The signed session token is restored from the OS credential
+            // store; the password is never stored. A read failure is non-fatal,
+            // the app simply starts logged out.
+            let session_store = Box::new(session::KeyringSessionStore::new());
+            let stored_token = session_store.load().unwrap_or_else(|error| {
+                eprintln!("nullinbox: load stored session failed: {}", error.message);
+                None
+            });
+            let state = AppState::with_session_store(conn, config, session_store);
+            if let Some(token) = stored_token {
+                state.restore_session(token);
+            }
+            app.manage(state);
             // Spawn the poll loop only after migrations succeed.
             poll::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_setup_status,
+            get_auth_status,
+            login,
+            logout,
             save_config,
             get_settings,
             set_theme,

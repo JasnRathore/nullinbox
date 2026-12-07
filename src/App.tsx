@@ -1,22 +1,31 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
+import { listen } from "@tauri-apps/api/event";
 
+import { LoginScreen } from "@/components/login-screen";
 import { MailView } from "@/components/layout/mail-view";
-import { SetupScreen } from "@/components/setup-screen";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { Button } from "@/components/ui/button";
 import { mail } from "@/lib/icons";
-import { getSetupStatus, type SetupStatus } from "@/lib/tauri";
+import {
+  getAuthStatus,
+  logout,
+  type AuthStatus,
+  type PollAuthErrorPayload,
+} from "@/lib/tauri";
 
 /**
- * App shell: routes between the setup screen and the configured mail view based
- * on `get_setup_status`. The theme is owned by `ThemeProvider`.
+ * App shell: routes between the login screen and the mail view based on
+ * `get_auth_status`. A `poll-auth-error` carrying `session_expired` sends the
+ * shell back to login. The theme is owned by `ThemeProvider`.
  */
 function App() {
-  const [status, setStatus] = useState<SetupStatus | null>(null);
+  const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const refresh = useCallback(() => {
-    getSetupStatus()
+    getAuthStatus()
       .then((next) => {
         setStatus(next);
         setError(null);
@@ -28,6 +37,39 @@ function App() {
     refresh();
   }, [refresh]);
 
+  // A session that expires while the app is open returns to the login screen.
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<PollAuthErrorPayload>("poll-auth-error", (event) => {
+      if (event.payload.code !== "session_expired") return;
+      setStatus({ authenticated: false, domain: null });
+    }).then((dispose) => {
+      if (active) {
+        unlisten = dispose;
+      } else {
+        dispose();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    setLoggingOut(true);
+    setError(null);
+    try {
+      await logout();
+      setStatus({ authenticated: false, domain: null });
+    } catch (err) {
+      setError(String((err as { message?: string })?.message ?? err));
+    } finally {
+      setLoggingOut(false);
+    }
+  }, []);
+
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
       <header className="flex items-center justify-between border-b px-4 py-2">
@@ -35,17 +77,30 @@ function App() {
           <Icon icon={mail} className="size-5 text-primary" />
           nullinbox
         </div>
-        <ThemeToggle />
+        <div className="flex items-center gap-2">
+          {status?.authenticated ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => void handleLogout()}
+              disabled={loggingOut}
+            >
+              {loggingOut ? "Logging out..." : "Log out"}
+            </Button>
+          ) : null}
+          <ThemeToggle />
+        </div>
       </header>
       <main className="min-h-0 flex-1">
         {error ? (
           <Centered className="text-destructive">{error}</Centered>
         ) : status === null ? (
           <Centered className="text-muted-foreground">Loading...</Centered>
-        ) : status.configured ? (
+        ) : status.authenticated ? (
           <MailView />
         ) : (
-          <SetupScreen onConfigured={refresh} />
+          <LoginScreen onAuthenticated={refresh} />
         )}
       </main>
     </div>

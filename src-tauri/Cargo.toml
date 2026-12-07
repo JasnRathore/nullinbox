@@ -28,6 +28,12 @@ rand = "0.10"
 reqwest = { version = "0.13", features = ["json"] }
 ammonia = "4"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# OS credential storage for the signed session token. keyring 3 ships no
+# default store, so the desktop platforms are selected explicitly:
+# `windows-native` (Windows Credential Manager) and `apple-native` (macOS/iOS
+# Keychain). Neither feature compiles on the other platform: the backing
+# dependencies are target-gated. Android storage is deferred to JAS-23.
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

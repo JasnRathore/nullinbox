@@ -30,31 +30,22 @@ struct AuthErrorEvent {
     message: String,
 }
 
+/// The code emitted when the Hono service rejects the session with a 401. The
+/// frontend returns to the login screen on this code.
+const SESSION_EXPIRED: &str = "session_expired";
+
 /// The result of one poll cycle. See docs/STATES.md, "Polling loop".
 #[derive(Debug)]
 enum PollOutcome {
     /// A 2xx list cycle. Clears the auth error and refreshes the mail list.
     Ok(mail::PollSummary),
-    /// An auth failure (401, 403, or an invalid-key 400/422): park in
-    /// NeedsAttention and emit `poll-auth-error`.
-    Auth { status: u16, message: String },
+    /// The session is missing, invalid, or expired: park in NeedsAttention,
+    /// clear the stored token, and emit `poll-auth-error`.
+    Auth { message: String },
     /// A transient failure: log and retry on the next cycle.
     Transient { message: String },
     /// Any other failure: log and skip this cycle without pausing.
     Skipped { message: String },
-}
-
-impl PollOutcome {
-    /// The `poll-auth-error` code. `invalid_api_key` for a 401 or an API-key
-    /// message (Resend reports an invalid key on the receiving endpoint as a
-    /// 400); `forbidden` otherwise. See docs/ARCHITECTURE.md, "Events".
-    fn auth_code(status: u16, message: &str) -> &'static str {
-        if status == 401 || crate::resend::mentions_api_key(message) {
-            "invalid_api_key"
-        } else {
-            "forbidden"
-        }
-    }
 }
 
 /// Run one cycle: fetch and store, then apply the NeedsAttention policy. A
@@ -69,8 +60,15 @@ async fn poll_once(state: &AppState) -> PollOutcome {
         Err(error) => match error.class {
             RetryClass::Auth => {
                 state.pause_polling();
+                // The session is unusable; drop the stored token so a restart
+                // does not restore a dead session.
+                if let Err(clear) = state.clear_session() {
+                    eprintln!(
+                        "nullinbox: clear session after auth failure failed: {}",
+                        clear.message
+                    );
+                }
                 PollOutcome::Auth {
-                    status: error.status.unwrap_or(403),
                     message: error.message,
                 }
             }
@@ -108,9 +106,9 @@ async fn run_poll(app: AppHandle) {
                 eprintln!("nullinbox: emit mail-refresh failed: {error}");
             }
         }
-        PollOutcome::Auth { status, message } => {
+        PollOutcome::Auth { message } => {
             let payload = AuthErrorEvent {
-                code: PollOutcome::auth_code(status, &message),
+                code: SESSION_EXPIRED,
                 message,
             };
             if let Err(error) = app.emit("poll-auth-error", payload) {
@@ -137,19 +135,19 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// Whether the timer may start a cycle now: configured, not parked, and no poll
-/// already in flight.
+/// Whether the timer may start a cycle now: authenticated, not parked, and no
+/// poll already in flight.
 fn should_poll(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    state.is_configured() && !state.is_paused() && state.try_begin_poll()
+    state.is_authenticated() && !state.is_paused() && state.try_begin_poll()
 }
 
 /// `poll_now`: run the same loop on demand, single-flight with the timer.
 /// Returns immediately; the in-flight poll emits `mail-refresh` when it
 /// finishes. An explicit refresh is allowed while parked, so the user can retry
-/// without editing settings.
+/// without logging in again.
 pub fn poll_now(state: &AppState, app: &AppHandle) {
-    if !state.is_configured() {
+    if !state.is_authenticated() {
         return;
     }
     if state.try_begin_poll() {
@@ -180,75 +178,78 @@ mod tests {
             env_domain: None,
             theme: Theme::System,
         };
-        AppState::with_resend_base_url(conn, config, base_url.to_string())
+        let state = AppState::with_hono_origin(conn, config, base_url.to_string());
+        state.set_session("test-session".to_string()).unwrap();
+        state
     }
 
     const EMPTY_PAGE: &str = r#"{"object":"list","has_more":false,"data":[]}"#;
 
     #[tokio::test]
-    async fn unauthorized_parks_in_needs_attention() {
+    async fn a_401_expires_the_session_and_parks_in_needs_attention() {
         let server = MockServer::routed(vec![Route::json(
             "",
             401,
-            r#"{"message":"Missing API key"}"#,
+            r#"{"error":{"code":"unauthorized","message":"session expired"}}"#,
         )]);
         let state = state_with(server.base_url(), "401");
+        assert!(state.is_authenticated());
 
         let outcome = poll_once(&state).await;
 
         match outcome {
-            PollOutcome::Auth { status, message } => {
-                assert_eq!(status, 401);
-                assert_eq!(PollOutcome::auth_code(status, &message), "invalid_api_key");
+            PollOutcome::Auth { message } => {
+                assert_eq!(message, "session expired");
+                assert_eq!(SESSION_EXPIRED, "session_expired");
             }
             other => panic!("expected auth, got {other:?}"),
         }
-        assert!(state.is_paused(), "401 parks in NeedsAttention");
-    }
-
-    #[tokio::test]
-    async fn invalid_key_400_parks_in_needs_attention() {
-        let server = MockServer::routed(vec![Route::json(
-            "",
-            400,
-            r#"{"statusCode":400,"message":"API key is invalid","name":"validation_error"}"#,
-        )]);
-        let state = state_with(server.base_url(), "bad-key-400");
-
-        let outcome = poll_once(&state).await;
-
+        assert!(state.is_paused(), "a 401 parks in NeedsAttention");
         assert!(
-            matches!(outcome, PollOutcome::Auth { status: 400, .. }),
-            "expected auth, got {outcome:?}"
+            !state.is_authenticated(),
+            "the dead session token is cleared"
         );
-        assert!(state.is_paused(), "a real bad key parks in NeedsAttention");
+        assert_eq!(state.token(), None);
     }
 
     #[tokio::test]
-    async fn forbidden_parks_in_needs_attention() {
+    async fn a_403_is_skipped_without_pausing() {
+        // Hono only signals an expired session with a 401; a 403 is not treated
+        // as an auth failure by the receiving path.
         let server = MockServer::routed(vec![Route::json(
             "",
             403,
-            r#"{"message":"Forbidden"}"#,
+            r#"{"error":{"code":"internal_error","message":"Forbidden"}}"#,
         )]);
         let state = state_with(server.base_url(), "403");
 
         let outcome = poll_once(&state).await;
 
-        match outcome {
-            PollOutcome::Auth { status, message } => {
-                assert_eq!(status, 403);
-                assert_eq!(PollOutcome::auth_code(status, &message), "forbidden");
-            }
-            other => panic!("expected auth, got {other:?}"),
-        }
-        assert!(state.is_paused());
+        assert!(matches!(outcome, PollOutcome::Skipped { .. }), "got {outcome:?}");
+        assert!(!state.is_paused());
+        assert!(state.is_authenticated(), "a 403 does not clear the session");
+    }
+
+    #[tokio::test]
+    async fn absent_session_is_skipped_without_polling() {
+        let server = MockServer::routed(vec![Route::json("", 200, EMPTY_PAGE)]);
+        let state = state_with(server.base_url(), "no-session");
+        state.clear_session().unwrap();
+
+        let outcome = poll_once(&state).await;
+
+        assert!(matches!(outcome, PollOutcome::Skipped { .. }), "got {outcome:?}");
+        assert_eq!(server.requests(), 0, "no request without a session");
     }
 
     #[tokio::test]
     async fn transient_statuses_do_not_pause() {
         for status in [408u16, 429, 500, 503] {
-            let server = MockServer::routed(vec![Route::json("", status, r#"{"message":"x"}"#)]);
+            let server = MockServer::routed(vec![Route::json(
+                "",
+                status,
+                r#"{"error":{"code":"x","message":"x"}}"#,
+            )]);
             let state = state_with(server.base_url(), &format!("transient-{status}"));
 
             let outcome = poll_once(&state).await;
@@ -258,6 +259,7 @@ mod tests {
                 "HTTP {status} must be transient, got {outcome:?}"
             );
             assert!(!state.is_paused(), "HTTP {status} must not pause");
+            assert!(state.is_authenticated(), "HTTP {status} must not clear the session");
         }
     }
 
@@ -275,7 +277,11 @@ mod tests {
 
     #[tokio::test]
     async fn other_4xx_is_skipped_without_pausing() {
-        let server = MockServer::routed(vec![Route::json("", 404, r#"{"message":"nope"}"#)]);
+        let server = MockServer::routed(vec![Route::json(
+            "",
+            404,
+            r#"{"error":{"code":"not_found","message":"nope"}}"#,
+        )]);
         let state = state_with(server.base_url(), "other");
 
         let outcome = poll_once(&state).await;

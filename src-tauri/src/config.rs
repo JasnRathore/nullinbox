@@ -101,6 +101,15 @@ pub struct SetupStatus {
     pub config_source: ConfigSource,
 }
 
+/// The payload of `get_auth_status` and `login`. `domain` is the effective mail
+/// domain, set from the login response.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatus {
+    pub authenticated: bool,
+    pub domain: Option<String>,
+}
+
 /// Build the effective config at startup: read the stored values from the
 /// `config` table, then layer the environment override on top.
 pub fn init_config(conn: &Connection) -> Result<Config, CmdError> {
@@ -157,6 +166,54 @@ pub fn setup_status(state: &AppState) -> Result<SetupStatus, CmdError> {
         domain: cfg.domain().map(str::to_string),
         config_source: cfg.source(),
     })
+}
+
+/// Whether a session is active and the effective mail domain. See
+/// docs/ARCHITECTURE.md, "Authentication flow".
+pub fn auth_status(state: &AppState) -> Result<AuthStatus, CmdError> {
+    let domain = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| CmdError::database("config lock poisoned"))?;
+        cfg.domain().map(str::to_string)
+    };
+    Ok(AuthStatus {
+        authenticated: state.is_authenticated(),
+        domain,
+    })
+}
+
+/// Persist the login domain to the `config` table and the in-memory config, so
+/// the existing account-minting path can use it. See docs/ARCHITECTURE.md,
+/// "Client integration".
+pub fn set_domain(state: &AppState, domain: String) -> Result<(), CmdError> {
+    let domain = validate_domain(&domain)?;
+
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| CmdError::database("database lock poisoned"))?;
+        write_value(&conn, "domain", &domain)?;
+    }
+
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| CmdError::database("config lock poisoned"))?;
+    cfg.stored_domain = Some(domain);
+    Ok(())
+}
+
+/// Log out: delete the stored session token and clear the in-memory session.
+/// Accounts, messages, and the stored domain are left untouched, so the mail
+/// list survives the next login. See docs/ARCHITECTURE.md, "Authentication
+/// flow".
+pub fn logout(state: &AppState) -> Result<(), CmdError> {
+    state.clear_session()?;
+    state.resume_polling();
+    Ok(())
 }
 
 /// Validate and persist the API key and domain, then update the in-memory
@@ -436,6 +493,71 @@ mod tests {
         assert!(save_config(&state, "bad".into(), "example.com".into()).is_err());
         assert!(save_config(&state, "re_x".into(), "no-dot".into()).is_err());
         assert_eq!(setup_status(&state).unwrap().domain.as_deref(), Some("example.com"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn auth_status_reflects_the_session_and_domain() {
+        let path = std::env::temp_dir().join(format!("nullinbox-auth-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::db::open(&path).unwrap();
+        let state = AppState::new(conn, empty_config());
+
+        assert!(!auth_status(&state).unwrap().authenticated);
+        assert_eq!(auth_status(&state).unwrap().domain, None);
+
+        set_domain(&state, "Example.COM.".into()).unwrap();
+        state.set_session("token".into()).unwrap();
+
+        let status = auth_status(&state).unwrap();
+        assert!(status.authenticated);
+        assert_eq!(status.domain.as_deref(), Some("example.com"));
+
+        // The domain is written to the config table, so a restart reloads it.
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(read_value(&conn, "domain").unwrap().as_deref(), Some("example.com"));
+        }
+        let reloaded = init_config(&state.db.lock().unwrap()).unwrap();
+        assert_eq!(reloaded.domain(), Some("example.com"));
+
+        // An invalid domain is rejected and leaves the stored domain untouched.
+        assert_eq!(
+            set_domain(&state, "no-dot".into()).unwrap_err().code,
+            "invalid_domain"
+        );
+        assert_eq!(auth_status(&state).unwrap().domain.as_deref(), Some("example.com"));
+
+        // The wire shape is camelCase, matching the frontend type.
+        let json = serde_json::to_value(auth_status(&state).unwrap()).unwrap();
+        assert_eq!(json["authenticated"], true);
+        assert_eq!(json["domain"], "example.com");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn logout_clears_the_session_but_keeps_the_domain() {
+        let path = std::env::temp_dir().join(format!("nullinbox-logout-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::db::open(&path).unwrap();
+        let state = AppState::new(conn, empty_config());
+
+        set_domain(&state, "example.com".into()).unwrap();
+        state.set_session("token".into()).unwrap();
+        assert!(auth_status(&state).unwrap().authenticated);
+
+        logout(&state).unwrap();
+
+        let status = auth_status(&state).unwrap();
+        assert!(!status.authenticated, "the session is cleared");
+        assert_eq!(
+            status.domain.as_deref(),
+            Some("example.com"),
+            "the domain is kept for the next login"
+        );
+        assert_eq!(state.token(), None);
 
         let _ = std::fs::remove_file(&path);
     }

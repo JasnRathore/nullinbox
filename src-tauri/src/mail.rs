@@ -9,7 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::error::CmdError;
-use crate::resend::{self, FetchError, ReceivedEmail};
+use crate::hono;
+use crate::resend::{FetchError, ReceivedEmail};
 use crate::state::AppState;
 
 /// One row of the mail list. Serializes camelCase to match `MessageSummary` in
@@ -294,10 +295,10 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
 
     let mut after: Option<String> = None;
     loop {
-        let page = resend::list_received(
+        let page = hono::list_receiving(
             &state.http,
-            &context.base_url,
-            &context.api_key,
+            &context.origin,
+            &context.token,
             after.as_deref(),
         )
         .await?;
@@ -320,7 +321,7 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
                 continue; // Foreign mail: dropped silently.
             };
 
-            let detail = resend::get_received(&state.http, &context.base_url, &context.api_key, id)
+            let detail = hono::get_receiving(&state.http, &context.origin, &context.token, id)
                 .await?;
             if store_detail(state, &detail, id, matched.account_id, &matched.address, &matched.recipients)? {
                 summary.new_messages += 1;
@@ -343,24 +344,19 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
     Ok(summary)
 }
 
-/// The API key, base URL, and the lowercase minted-address map for one cycle.
+/// The session token, Hono origin, and the lowercase minted-address map for one
+/// cycle.
 struct PollContext {
-    api_key: String,
-    base_url: String,
+    token: String,
+    origin: String,
     accounts: HashMap<String, i64>,
 }
 
 /// Read everything a cycle needs once, so no lock is held across an `.await`.
 fn load_poll_context(state: &AppState) -> Result<PollContext, FetchError> {
-    let api_key = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| FetchError::other("config lock poisoned"))?;
-        cfg.api_key()
-            .map(str::to_string)
-            .ok_or_else(|| FetchError::other("Resend API key is not configured"))?
-    };
+    let token = state
+        .token()
+        .ok_or_else(|| FetchError::other("no session token; not authenticated"))?;
 
     let accounts = {
         let conn = state
@@ -371,8 +367,8 @@ fn load_poll_context(state: &AppState) -> Result<PollContext, FetchError> {
     };
 
     Ok(PollContext {
-        api_key,
-        base_url: state.resend_base_url.clone(),
+        token,
+        origin: state.hono_origin.clone(),
         accounts,
     })
 }
@@ -793,7 +789,9 @@ mod tests {
             env_domain: None,
             theme: Theme::System,
         };
-        AppState::with_resend_base_url(conn, config, base_url.to_string())
+        let state = AppState::with_hono_origin(conn, config, base_url.to_string());
+        state.set_session("test-session".to_string()).unwrap();
+        state
     }
 
     fn add_account(state: &AppState, address: &str) -> i64 {
@@ -843,14 +841,14 @@ mod tests {
         let page2 = list_page(&[list_item("e_2", &to)], false);
         let server = MockServer::routed(vec![
             Route::json("&after=", 200, page2),
-            Route::json("/emails/receiving?limit=100", 200, page1),
+            Route::json("/mail/receiving?limit=100", 200, page1),
             Route::json(
-                "/emails/receiving/e_1",
+                "/mail/receiving/e_1",
                 200,
                 detail("e_1", "a@x.com", &to, "2026-12-06T10:00:00.000Z", ""),
             ),
             Route::json(
-                "/emails/receiving/e_2",
+                "/mail/receiving/e_2",
                 200,
                 detail("e_2", "b@x.com", &to, "2026-12-06T11:00:00.000Z", ""),
             ),
@@ -863,8 +861,12 @@ mod tests {
         assert_eq!(summary.new_messages, 2);
         assert_eq!(count(&state, "messages"), 2);
         assert_eq!(server.requests_matching("&after="), 1, "one follow-up page");
-        assert_eq!(server.requests_matching("/emails/receiving/e_1"), 1);
-        assert_eq!(server.requests_matching("/emails/receiving/e_2"), 1);
+        assert_eq!(server.requests_matching("/mail/receiving/e_1"), 1);
+        assert_eq!(server.requests_matching("/mail/receiving/e_2"), 1);
+        assert!(
+            server.requests_matching("Bearer test-session") >= 1,
+            "the poll sends the stored session token"
+        );
     }
 
     #[tokio::test]
@@ -875,7 +877,7 @@ mod tests {
         let page2 = list_page(&[list_item("e_2", &to)], false);
         let server = MockServer::routed(vec![
             Route::json("&after=", 200, page2),
-            Route::json("/emails/receiving?limit=100", 200, page1),
+            Route::json("/mail/receiving?limit=100", 200, page1),
         ]);
         let state = state_with(server.base_url(), "early-stop");
         let account_id = add_account(&state, account);
@@ -904,9 +906,9 @@ mod tests {
         let to = format!(r#"["{account}"]"#);
         let page = list_page(&[list_item("e_1", &to)], false);
         let server = MockServer::routed(vec![
-            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json("/mail/receiving?limit=100", 200, page),
             Route::json(
-                "/emails/receiving/e_1",
+                "/mail/receiving/e_1",
                 200,
                 detail("e_1", "a@x.com", &to, "2026-12-06T10:00:00.000Z", ""),
             ),
@@ -921,7 +923,7 @@ mod tests {
         assert_eq!(second.new_messages, 0);
         assert_eq!(count(&state, "messages"), 1, "no duplicates");
         assert_eq!(
-            server.requests_matching("/emails/receiving/e_1"),
+            server.requests_matching("/mail/receiving/e_1"),
             1,
             "the stored message is never re-fetched"
         );
@@ -940,9 +942,9 @@ mod tests {
             false,
         );
         let server = MockServer::routed(vec![
-            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json("/mail/receiving?limit=100", 200, page),
             Route::json(
-                "/emails/receiving/e_case",
+                "/mail/receiving/e_case",
                 200,
                 detail(
                     "e_case",
@@ -953,7 +955,7 @@ mod tests {
                 ),
             ),
             Route::json(
-                "/emails/receiving/e_first",
+                "/mail/receiving/e_first",
                 200,
                 detail(
                     "e_first",
@@ -972,7 +974,7 @@ mod tests {
 
         assert_eq!(count(&state, "messages"), 2, "foreign mail is not stored");
         assert_eq!(
-            server.requests_matching("/emails/receiving/e_foreign"),
+            server.requests_matching("/mail/receiving/e_foreign"),
             0,
             "foreign mail is never fetched"
         );
@@ -1010,9 +1012,9 @@ mod tests {
         let page = list_page(&[list_item("e_atomic", &to)], false);
         let extra = r#","attachments":[{"id":"att_1","filename":"ok.pdf"},{"id":"att_2","filename":"fail.pdf"}]"#;
         let server = MockServer::routed(vec![
-            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json("/mail/receiving?limit=100", 200, page),
             Route::json(
-                "/emails/receiving/e_atomic",
+                "/mail/receiving/e_atomic",
                 200,
                 detail("e_atomic", "a@x.com", &to, "2026-12-06T10:00:00.000Z", extra),
             ),
@@ -1051,24 +1053,24 @@ mod tests {
             false,
         );
         let server = MockServer::routed(vec![
-            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json("/mail/receiving?limit=100", 200, page),
             Route::json(
-                "/emails/receiving/e_nofrom",
+                "/mail/receiving/e_nofrom",
                 200,
                 r#"{"id":"e_nofrom","from":"not-an-address","to":["jazz-hornet-42@example.com"],"created_at":"2026-12-06T10:00:00.000Z"}"#,
             ),
             Route::json(
-                "/emails/receiving/e_noto",
+                "/mail/receiving/e_noto",
                 200,
                 r#"{"id":"e_noto","from":"a@x.com","to":[],"created_at":"2026-12-06T10:00:00.000Z"}"#,
             ),
             Route::json(
-                "/emails/receiving/e_badtime",
+                "/mail/receiving/e_badtime",
                 200,
                 r#"{"id":"e_badtime","from":"a@x.com","to":["jazz-hornet-42@example.com"],"created_at":"yesterday"}"#,
             ),
             Route::json(
-                "/emails/receiving/e_mismatch",
+                "/mail/receiving/e_mismatch",
                 200,
                 r#"{"id":"e_other","from":"a@x.com","to":["jazz-hornet-42@example.com"],"created_at":"2026-12-06T10:00:00.000Z"}"#,
             ),
@@ -1089,9 +1091,9 @@ mod tests {
         let page = list_page(&[list_item("e_html", &to)], false);
         let extra = r#","html":"<p style=\"color:red\" onclick=\"x()\"><script>alert(1)</script>Hi <a href=\"https://e.com\" rel=\"opener\">link</a><img src=\"http://x/y.png\"></p>","text":"plain","message_id":"<m@x>","headers":{"x":"y"},"cc":[" c@x.com ","  "],"bcc":["b@x.com"]"#;
         let server = MockServer::routed(vec![
-            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json("/mail/receiving?limit=100", 200, page),
             Route::json(
-                "/emails/receiving/e_html",
+                "/mail/receiving/e_html",
                 200,
                 detail("e_html", "a@x.com", &to, "2026-12-06T10:00:00.500Z", extra),
             ),
@@ -1382,9 +1384,9 @@ mod tests {
         let to = format!(r#"["{account}"]"#);
         let page = list_page(&[list_item("e_del", &to)], false);
         let server = MockServer::routed(vec![
-            Route::json("/emails/receiving?limit=100", 200, page),
+            Route::json("/mail/receiving?limit=100", 200, page),
             Route::json(
-                "/emails/receiving/e_del",
+                "/mail/receiving/e_del",
                 200,
                 detail("e_del", "a@x.com", &to, "2026-12-06T10:00:00.000Z", ""),
             ),
@@ -1402,7 +1404,7 @@ mod tests {
         assert_eq!(count(&state, "messages"), 0, "the deleted message is not re-imported");
         assert_eq!(count(&state, "deleted_messages"), 1, "still one tombstone");
         assert_eq!(
-            server.requests_matching("/emails/receiving/e_del"),
+            server.requests_matching("/mail/receiving/e_del"),
             0,
             "the deleted id is never re-fetched"
         );
@@ -1416,7 +1418,7 @@ mod tests {
         let page2 = list_page(&[list_item("e_2", &to)], false);
         let server = MockServer::routed(vec![
             Route::json("&after=", 200, page2),
-            Route::json("/emails/receiving?limit=100", 200, page1),
+            Route::json("/mail/receiving?limit=100", 200, page1),
         ]);
         let state = state_with(server.base_url(), "deleted-early-stop");
         let account_id = add_account(&state, account);

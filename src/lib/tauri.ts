@@ -21,6 +21,12 @@ export interface SetupStatus {
   configSource: ConfigSource;
 }
 
+/** The payload of `get_auth_status` and `login`. */
+export interface AuthStatus {
+  authenticated: boolean;
+  domain: string | null;
+}
+
 export type Theme = "system" | "light" | "dark";
 
 export interface Settings {
@@ -74,7 +80,7 @@ export interface MailRefreshPayload {
 
 /** The payload of the `poll-auth-error` event. */
 export interface PollAuthErrorPayload {
-  code: "invalid_api_key" | "forbidden";
+  code: "invalid_api_key" | "forbidden" | "session_expired";
   message: string;
 }
 
@@ -85,6 +91,25 @@ export interface SendReceipt {
 
 export function getSetupStatus(): Promise<SetupStatus> {
   return invoke<SetupStatus>("get_setup_status");
+}
+
+/** Whether a session is active, and the effective mail domain. */
+export function getAuthStatus(): Promise<AuthStatus> {
+  return invoke<AuthStatus>("get_auth_status");
+}
+
+/**
+ * Log in against the Hono service. Resolves to the new auth status; the
+ * returned session token is stored in the OS credential store by the backend
+ * and is never returned to the frontend.
+ */
+export function login(username: string, password: string): Promise<AuthStatus> {
+  return invoke<AuthStatus>("login", { username, password });
+}
+
+/** Delete the stored session. Accounts and messages stay on the device. */
+export function logout(): Promise<void> {
+  return invoke<void>("logout");
 }
 
 export function saveConfig(apiKey: string, domain: string): Promise<void> {
