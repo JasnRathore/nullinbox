@@ -33,6 +33,13 @@ function App() {
       .catch((err) => setError(String(err?.message ?? err)));
   }, []);
 
+  // Return to the login screen without touching any unsent compose draft. Used
+  // by both the poll's expired-session event and a send rejected with
+  // `unauthorized`.
+  const handleSessionExpired = useCallback(() => {
+    setStatus({ authenticated: false, domain: null });
+  }, []);
+
   useEffect(() => {
     refresh();
   }, [refresh]);
@@ -43,7 +50,7 @@ function App() {
     let unlisten: (() => void) | undefined;
     void listen<PollAuthErrorPayload>("poll-auth-error", (event) => {
       if (event.payload.code !== "session_expired") return;
-      setStatus({ authenticated: false, domain: null });
+      handleSessionExpired();
     }).then((dispose) => {
       if (active) {
         unlisten = dispose;
@@ -55,7 +62,7 @@ function App() {
       active = false;
       unlisten?.();
     };
-  }, []);
+  }, [handleSessionExpired]);
 
   const handleLogout = useCallback(async () => {
     setLoggingOut(true);
@@ -98,7 +105,7 @@ function App() {
         ) : status === null ? (
           <Centered className="text-muted-foreground">Loading...</Centered>
         ) : status.authenticated ? (
-          <MailView />
+          <MailView onSessionExpired={handleSessionExpired} />
         ) : (
           <LoginScreen onAuthenticated={refresh} />
         )}

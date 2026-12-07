@@ -84,7 +84,7 @@ export interface PollAuthErrorPayload {
   message: string;
 }
 
-/** The payload of a successful `send_email`: the Resend message id. */
+/** The payload of a successful `send_email`: the Hono/Resend message id. */
 export interface SendReceipt {
   id: string;
 }
@@ -165,9 +165,10 @@ export function pollNow(): Promise<void> {
 }
 
 /**
- * Send a message from the chosen account. `html` is the rendered body and
- * `text` the plain-text fallback. Resolves to the Resend receipt; sent mail is
- * not stored locally.
+ * Send a message from the chosen account through the Hono service. `html` is
+ * the rendered body and `text` the plain-text fallback. Resolves to the
+ * Hono/Resend receipt; sent mail is not stored locally. An expired session
+ * rejects with `unauthorized`.
  */
 export function sendEmail(
   accountId: number,

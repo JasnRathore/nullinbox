@@ -65,10 +65,6 @@ impl CmdError {
         Self::new("unauthorized", message)
     }
 
-    pub fn domain_not_verified(message: impl Into<String>) -> Self {
-        Self::new("domain_not_verified", message)
-    }
-
     pub fn rate_limited(message: impl Into<String>) -> Self {
         Self::new("rate_limited", message)
     }
@@ -79,10 +75,6 @@ impl CmdError {
 
     pub fn server_error(message: impl Into<String>) -> Self {
         Self::new("server_error", message)
-    }
-
-    pub fn not_configured(message: impl Into<String>) -> Self {
-        Self::new("not_configured", message)
     }
 
     pub fn unexpected_error(message: impl Into<String>) -> Self {

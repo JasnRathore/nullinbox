@@ -19,10 +19,34 @@ interface ComposeDialogProps {
   accounts: Account[];
   /** The account selected in the sidebar when compose opens. */
   defaultAccountId: number;
-  /** Called after a successful send, with the Resend receipt. */
+  /** Called after a successful send, with the Hono/Resend receipt. */
   onSent: (receipt: SendReceipt) => void;
+  /**
+   * Called when a send is rejected with `unauthorized` (an expired session), so
+   * the shell can return to the documented login state.
+   */
+  onSessionExpired: () => void;
   onClose: () => void;
 }
+
+/** The compose fields that must survive the authentication switch. */
+interface ComposeDraft {
+  accountId: number;
+  to: string;
+  subject: string;
+  body: string;
+}
+
+/**
+ * A draft parked across the authentication switch. A send that returns
+ * `unauthorized` means the session expired: the shell swaps this dialog for the
+ * login screen, which unmounts the component and would otherwise drop what the
+ * user typed. The draft is parked here, in module scope, so it outlives the
+ * component tree the auth switch replaces; the next time compose opens it is
+ * restored and the user can re-authenticate and retry. Nothing is cleared on
+ * the 401 path.
+ */
+let parkedDraft: ComposeDraft | null = null;
 
 /** Escape the five HTML-significant characters in a plain-text body. */
 export function escapeHtml(value: string): string {
@@ -49,14 +73,17 @@ export function bodyToHtml(body: string): string {
 
 /**
  * The compose dialog. Opened from the mail surface, it picks the sending
- * account and sends To, Subject, and a plain-text body through Resend. Sent
- * mail is not stored. See docs/DESIGN.md decisions 8 and 16.
+ * account and sends To, Subject, and a plain-text body through the Hono service
+ * as the selected account's address. Sent mail is not stored. On an expired
+ * session the shell returns to login and the draft is restored on the next
+ * open, so nothing typed is lost. See docs/DESIGN.md decisions 8 and 16.
  */
 export function ComposeDialog({
   open,
   accounts,
   defaultAccountId,
   onSent,
+  onSessionExpired,
   onClose,
 }: ComposeDialogProps) {
   const [accountId, setAccountId] = useState(defaultAccountId);
@@ -66,13 +93,16 @@ export function ComposeDialog({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Each open starts a fresh message.
+  // Each open starts a fresh message, unless a draft was parked when the
+  // session expired; that draft is restored so the user can retry.
   useEffect(() => {
     if (!open) return;
-    setAccountId(defaultAccountId);
-    setTo("");
-    setSubject("");
-    setBody("");
+    const draft = parkedDraft;
+    parkedDraft = null;
+    setAccountId(draft?.accountId ?? defaultAccountId);
+    setTo(draft?.to ?? "");
+    setSubject(draft?.subject ?? "");
+    setBody(draft?.body ?? "");
     setError(null);
   }, [open, defaultAccountId]);
 
@@ -95,7 +125,16 @@ export function ComposeDialog({
       const receipt = await sendEmail(accountId, to, subject, bodyToHtml(body), body);
       onSent(receipt);
     } catch (err) {
-      setError((err as CmdError)?.message ?? "Could not send the message.");
+      const cmdError = err as CmdError;
+      if (cmdError?.code === "unauthorized") {
+        // The session expired. Park the draft so re-authenticating does not
+        // lose it, then return the shell to the login state. The user reopens
+        // compose after logging in and the draft is already there to retry.
+        parkedDraft = { accountId, to, subject, body };
+        onSessionExpired();
+        return;
+      }
+      setError(cmdError?.message ?? "Could not send the message.");
     } finally {
       setSending(false);
     }

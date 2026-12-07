@@ -43,7 +43,12 @@ function formatReceivedAt(value: string): string {
  * `poll-auth-error` shows an attention banner until the next refresh. See
  * docs/ARCHITECTURE.md, "Events".
  */
-export function MailView() {
+export function MailView({
+  onSessionExpired,
+}: {
+  /** Returns the shell to the login state, e.g. after an expired send. */
+  onSessionExpired: () => void;
+}) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -598,6 +603,7 @@ export function MailView() {
           accounts={accounts}
           defaultAccountId={selected.id}
           onSent={handleSent}
+          onSessionExpired={onSessionExpired}
           onClose={() => setComposeOpen(false)}
         />
       ) : null}

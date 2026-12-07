@@ -7,17 +7,15 @@ use rusqlite::Connection;
 use crate::config::Config;
 use crate::error::CmdError;
 use crate::hono;
-use crate::resend;
 use crate::session::SessionStore;
 #[cfg(test)]
 use crate::session::InMemorySessionStore;
 
 /// Shared application state. Owns the single SQLite connection, the effective
-/// config, the reusable HTTP client, and the signed session token. The API key
-/// for the legacy send path is not held here; `send.rs` reads it from the
-/// effective config at call time. The session token is the only credential held
-/// for the Hono receive path. See docs/ARCHITECTURE.md, "One owner per state"
-/// and "Authentication flow".
+/// config, the reusable HTTP client, and the signed session token. The session
+/// token is the only credential held; both the Hono receive path and the Hono
+/// send path use it. See docs/ARCHITECTURE.md, "One owner per state" and
+/// "Authentication flow".
 ///
 /// The poll loop's single-flight flag and its NeedsAttention pause live here,
 /// so both the timer and `poll_now` see the same state. See
@@ -26,8 +24,7 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     pub config: Mutex<Config>,
     pub http: reqwest::Client,
-    pub resend_base_url: String,
-    /// The Hono origin used by the login and receiving paths.
+    /// The Hono origin used by the login, receiving, and send paths.
     pub hono_origin: String,
     /// The signed session token, mirrored from the session store. Never the
     /// password.
@@ -49,31 +46,12 @@ impl AppState {
         Self::with_session_store(db, config, Box::new(InMemorySessionStore::new()))
     }
 
-    /// Build state whose Resend client points at `base_url`. Tests point this
-    /// at a local mock server. The Hono origin comes from `HONO_ORIGIN`/the
-    /// default and the session store is in memory.
-    #[cfg(test)]
-    pub fn with_resend_base_url(db: Connection, config: Config, base_url: String) -> Self {
-        Self::with_stores(
-            db,
-            config,
-            base_url,
-            hono::origin(),
-            Box::new(InMemorySessionStore::new()),
-        )
-    }
-
     /// Build state whose Hono origin points at `origin`, for tests that exercise
-    /// the login and receiving paths against a local mock server.
+    /// the login, receiving, and send paths against a local mock server. The
+    /// session store is in memory.
     #[cfg(test)]
     pub fn with_hono_origin(db: Connection, config: Config, origin: String) -> Self {
-        Self::with_stores(
-            db,
-            config,
-            resend::DEFAULT_BASE_URL.to_string(),
-            origin,
-            Box::new(InMemorySessionStore::new()),
-        )
+        Self::with_stores(db, config, origin, Box::new(InMemorySessionStore::new()))
     }
 
     /// Build production state with the OS credential store. The caller loads any
@@ -83,13 +61,7 @@ impl AppState {
         config: Config,
         session_store: Box<dyn SessionStore>,
     ) -> Self {
-        Self::with_stores(
-            db,
-            config,
-            resend::DEFAULT_BASE_URL.to_string(),
-            hono::origin(),
-            session_store,
-        )
+        Self::with_stores(db, config, hono::origin(), session_store)
     }
 
     /// The full constructor: every injectable piece of state is supplied here,
@@ -97,7 +69,6 @@ impl AppState {
     pub fn with_stores(
         db: Connection,
         config: Config,
-        resend_base_url: String,
         hono_origin: String,
         session_store: Box<dyn SessionStore>,
     ) -> Self {
@@ -109,7 +80,6 @@ impl AppState {
             db: Mutex::new(db),
             config: Mutex::new(config),
             http,
-            resend_base_url,
             hono_origin,
             session_token: Mutex::new(None),
             session_store,
