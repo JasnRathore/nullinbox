@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { UpstreamError } from "../src/errors";
-import { createResendClient } from "../src/resend";
-import { TEST_ENV } from "./helpers";
+import { UpstreamError } from "../src/errors.js";
+import { createResendClient } from "../src/resend.js";
+import { TEST_ENV } from "./helpers.js";
 
 const BASE = "https://mock.resend.test";
 

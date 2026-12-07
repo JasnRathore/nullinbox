@@ -1,10 +1,10 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
-import { createUserStore } from "../src/db";
-import { parseEnv } from "../src/env";
-import { hashPassword, MAX_PASSWORD_BYTES, passwordWithinLimit } from "../src/password";
-import { envSecrets, redactSecrets } from "../src/secrets";
+import { createUserStore } from "../src/db.js";
+import { parseEnv } from "../src/env.js";
+import { hashPassword, MAX_PASSWORD_BYTES, passwordWithinLimit } from "../src/password.js";
+import { envSecrets, redactSecrets } from "../src/secrets.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 config({ path: resolve(here, "../../.env"), quiet: true });

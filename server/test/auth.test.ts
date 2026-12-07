@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hashPassword } from "../src/password";
-import { signSession } from "../src/token";
+import { hashPassword } from "../src/password.js";
+import { signSession } from "../src/token.js";
 import {
   appWith,
   login,
@@ -8,7 +8,7 @@ import {
   TEST_ENV,
   TEST_PASSWORD,
   tokenFor,
-} from "./helpers";
+} from "./helpers.js";
 
 describe("POST /auth/login", () => {
   it("returns an expiring signed token and the mail domain", async () => {

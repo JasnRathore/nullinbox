@@ -1,6 +1,6 @@
 import { createClient } from "@libsql/client";
 import { describe, expect, it } from "vitest";
-import { createUserStoreFromClient } from "../src/db";
+import { createUserStoreFromClient } from "../src/db.js";
 
 function memoryStore() {
   return createUserStoreFromClient(createClient({ url: ":memory:" }));

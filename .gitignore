@@ -30,3 +30,4 @@ dist-ssr
 # Internal doc-drafting scratch (not part of the deliverable)
 docs/_grounding.md
 docs/_revision-brief*.md
+.vercel

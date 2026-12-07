@@ -1,5 +1,5 @@
-import { ConfigError } from "./errors";
-import type { Env } from "./types";
+import { ConfigError } from "./errors.js";
+import type { Env } from "./types.js";
 
 export type EnvSource = Record<string, string | undefined>;
 

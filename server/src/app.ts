@@ -2,16 +2,16 @@ import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
-import { ApiError, ConfigError, UpstreamError } from "./errors";
+import { ApiError, ConfigError, UpstreamError } from "./errors.js";
 import {
   equalizeTiming,
   MAX_PASSWORD_BYTES,
   passwordWithinLimit,
   verifyPassword,
-} from "./password";
-import { collectSecrets, containsSecret, redactSecrets } from "./secrets";
-import { signSession, verifySession } from "./token";
-import type { Deps, Json, SendInput } from "./types";
+} from "./password.js";
+import { collectSecrets, containsSecret, redactSecrets } from "./secrets.js";
+import { signSession, verifySession } from "./token.js";
+import type { Deps, Json, SendInput } from "./types.js";
 
 type GetDeps = () => Deps;
 type AppEnv = { Variables: { userId: number } };

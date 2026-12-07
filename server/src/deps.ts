@@ -1,8 +1,8 @@
-import { createUserStore } from "./db";
-import { parseEnv, type EnvSource } from "./env";
-import { createResendClient } from "./resend";
-import { createLoginThrottle } from "./throttle";
-import type { Deps } from "./types";
+import { createUserStore } from "./db.js";
+import { parseEnv, type EnvSource } from "./env.js";
+import { createResendClient } from "./resend.js";
+import { createLoginThrottle } from "./throttle.js";
+import type { Deps } from "./types.js";
 
 /**
  * Wire the real dependencies from raw environment variables.

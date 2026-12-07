@@ -1,4 +1,4 @@
-import type { Env } from "./types";
+import type { Env } from "./types.js";
 
 /** Environment variables whose values must never appear in output. */
 export const SECRET_ENV_KEYS = ["RESEND_KEY", "TURSO_TOKEN", "SESSION_SECRET"] as const;

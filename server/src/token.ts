@@ -1,6 +1,6 @@
 import { sign, verify } from "hono/jwt";
-import { ApiError } from "./errors";
-import type { Env, SessionClaims } from "./types";
+import { ApiError } from "./errors.js";
+import type { Env, SessionClaims } from "./types.js";
 
 const ALGORITHM = "HS256";
 

@@ -1,4 +1,4 @@
-import type { LoginThrottle } from "./types";
+import type { LoginThrottle } from "./types.js";
 
 export interface ThrottleOptions {
   maxFailures: number;

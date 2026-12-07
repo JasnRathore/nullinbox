@@ -1,6 +1,6 @@
-import { createApp } from "../src/app";
-import { hashPassword } from "../src/password";
-import { createLoginThrottle } from "../src/throttle";
+import { createApp } from "../src/app.js";
+import { hashPassword } from "../src/password.js";
+import { createLoginThrottle } from "../src/throttle.js";
 import type {
   Deps,
   Env,
@@ -10,7 +10,7 @@ import type {
   SendInput,
   UserRow,
   UserStore,
-} from "../src/types";
+} from "../src/types.js";
 
 // Fake, non-secret values used only by the offline test suite. None of these
 // is a real environment value.

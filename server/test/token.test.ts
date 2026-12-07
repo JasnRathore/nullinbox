@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "../src/errors";
-import { signSession, verifySession } from "../src/token";
-import { TEST_ENV } from "./helpers";
+import { ApiError } from "../src/errors.js";
+import { signSession, verifySession } from "../src/token.js";
+import { TEST_ENV } from "./helpers.js";
 
 describe("session tokens", () => {
   it("signs a token that verifies back to the user id", async () => {

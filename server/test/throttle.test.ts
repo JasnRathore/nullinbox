@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createLoginThrottle } from "../src/throttle";
+import { createLoginThrottle } from "../src/throttle.js";
 
 describe("createLoginThrottle", () => {
   it("allows up to the limit and then blocks", () => {
