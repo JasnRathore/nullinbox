@@ -81,40 +81,65 @@ impl SessionStore for KeyringSessionStore {
     }
 }
 
-/// Android has no secure store wired up yet (JAS-23). Rather than persist the
-/// token insecurely, saving fails explicitly; the caller surfaces the error.
+/// Android has no OS keyring crate, so the token is kept in the app's private
+/// data directory, which Android's app sandbox keeps unreadable by other apps.
+/// It is not Keystore-encrypted; wrapping this in `EncryptedSharedPreferences`
+/// is the documented hardening follow-up. See docs/ARCHITECTURE.md,
+/// "Authentication flow".
 #[cfg(target_os = "android")]
-pub struct KeyringSessionStore;
+pub struct FileSessionStore {
+    path: std::path::PathBuf,
+}
 
 #[cfg(target_os = "android")]
-impl KeyringSessionStore {
-    pub fn new() -> Self {
-        Self
+impl FileSessionStore {
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self { path }
     }
 }
 
 #[cfg(target_os = "android")]
-impl Default for KeyringSessionStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(target_os = "android")]
-impl SessionStore for KeyringSessionStore {
+impl SessionStore for FileSessionStore {
     fn load(&self) -> Result<Option<String>, CmdError> {
-        Ok(None)
+        match std::fs::read_to_string(&self.path) {
+            Ok(raw) => {
+                let token = raw.trim().to_string();
+                Ok(if token.is_empty() { None } else { Some(token) })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(CmdError::unexpected_error(format!("read session: {e}"))),
+        }
     }
 
-    fn save(&self, _token: &str) -> Result<(), CmdError> {
-        Err(CmdError::new(
-            "session_store_unavailable",
-            "secure session storage is not available yet on Android",
-        ))
+    fn save(&self, token: &str) -> Result<(), CmdError> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| CmdError::unexpected_error(format!("create session dir: {e}")))?;
+        }
+        std::fs::write(&self.path, token)
+            .map_err(|e| CmdError::unexpected_error(format!("save session: {e}")))
     }
 
     fn delete(&self) -> Result<(), CmdError> {
-        Ok(())
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(CmdError::unexpected_error(format!("delete session: {e}"))),
+        }
+    }
+}
+
+/// The platform session store: the OS keyring on desktop, an app-private file on
+/// Android. The password is never stored either way.
+pub fn default_store(data_dir: &std::path::Path) -> Box<dyn SessionStore> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = data_dir;
+        Box::new(KeyringSessionStore::new())
+    }
+    #[cfg(target_os = "android")]
+    {
+        Box::new(FileSessionStore::new(data_dir.join("session.token")))
     }
 }
 

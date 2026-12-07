@@ -18,7 +18,6 @@ use tauri::{AppHandle, Manager, State};
 use accounts::Account;
 use config::{AuthStatus, Settings};
 use error::CmdError;
-use session::SessionStore;
 use state::AppState;
 
 #[tauri::command]
@@ -129,7 +128,7 @@ pub fn run() {
             // The signed session token is restored from the OS credential
             // store; the password is never stored. A read failure is non-fatal,
             // the app simply starts logged out.
-            let session_store = Box::new(session::KeyringSessionStore::new());
+            let session_store = session::default_store(&data_dir);
             let stored_token = session_store.load().unwrap_or_else(|error| {
                 eprintln!("nullinbox: load stored session failed: {}", error.message);
                 None

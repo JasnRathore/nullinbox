@@ -1,39 +1,42 @@
 # States
 
-These are the states a user experiences in nullinbox. The app begins with first-run setup, then becomes ready. New mail arrives on its own while the app runs. The user can add accounts at any time. Reading and deleting mail happens message by message. The four diagrams below map those flows.
+These are the states a user experiences in nullinbox. The app begins at the login screen, then becomes ready. New mail arrives on its own while the app runs. The user can add accounts at any time. Reading and deleting mail happens message by message. The four diagrams below map those flows.
 
 ## App lifecycle
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Unconfigured: neither env nor stored config
-  Unconfigured --> SetupScreen
-  SetupScreen --> Ready: stored config saved
-  [*] --> Ready: env override configured
-  Ready --> SetupScreen: edit settings (key/domain)
+  [*] --> LoggedOut: no stored session token
+  LoggedOut --> Ready: login succeeds, token stored
+  [*] --> Ready: stored session restored at startup
+  Ready --> LoggedOut: log out
+  Ready --> LoggedOut: session_expired event from a poll
   Ready --> [*]
 ```
 
-The app is Unconfigured only when neither the environment nor the stored config supplies a key and domain. On a first run with no config the user sees the setup screen, and once setup is saved the app is Ready. A restart with stored config starts Ready directly. Under a `.env` override the app also starts Ready and skips the setup screen, and Settings shows the key and domain as read-only; removing the environment variables makes the stored config effective and editable again.
+The app is LoggedOut unless the session store holds a session token, in which case it starts Ready and skips the login screen. The login screen asks for a username and password. On success the backend stores the returned session token in the session store, saves the mail domain to local config, and the app is Ready. The password is never stored. The user can log out at any time, which deletes the stored token and returns to the login screen; accounts and messages stay on the device. A poll that receives a Hono 401 clears the token and emits `session_expired`, which also returns the app to the login screen, where the user re-authenticates.
 
 ## Polling loop
 
 ```mermaid
 stateDiagram-v2
   [*] --> Idle
-  Idle --> Polling: every 30 seconds
+  Idle --> Polling: every 30 seconds (while authenticated)
   Idle --> Polling: manual refresh (poll_now)
   Polling --> Idle: successful poll, no new mail
   Polling --> Storing: new mail received
   Storing --> Refreshing: messages saved
   Refreshing --> Idle: mail list refreshed
-  Polling --> Retrying: request failed
+  Polling --> Retrying: transient failure (408, 429, 5xx, or network)
   Retrying --> Idle: wait, then try again next cycle
-  Polling --> NeedsAttention: auth error from the list call (send errors do not affect polling)
-  NeedsAttention --> Polling: settings saved
+  Polling --> SessionExpired: Hono 401
+  SessionExpired --> LoggedOut: session_expired event, token cleared
+  LoggedOut --> Idle: login succeeds
 ```
 
-The app checks for new mail every 30 seconds in the background. Nothing is visible during a check. When new mail arrives, the mail list refreshes on its own. A manual refresh (`poll_now`) starts a check immediately; it is exposed in the Tauri command surface and runs the same loop as the background task. Polls are single-flight, so a trigger during a running poll is coalesced into it. A transient failure, meaning a network or DNS error, a timeout, or an HTTP 408 or 429 or a Resend 5xx, moves through Retrying and back to Idle, unnoticed by the user. A rejected API key (401 or 403, or a 400/422 whose message names the API key) moves the app to NeedsAttention, which sits under the app-level Ready state, and pauses polling until the key or domain is fixed. Saving settings clears the pause and starts a poll immediately; the auth error clears only after the next successful poll. On the first successful 2xx list cycle the backend clears the auth error and emits `mail-refresh`; the frontend removes its banner only when it receives that event. This holds whether the poll was a timer poll, a manual `poll_now`, or the poll started by `save_config`, and even when it stores no new mail. The frontend clears its banner when it next receives a `mail-refresh`. The mail view subscribes to both events and then calls `poll_now` once on mount, so a startup poll that ran before the webview was listening still surfaces its auth state. Any other 4xx is logged and skipped for that cycle without pausing. A 429 or a 5xx stays in Retrying; only an auth error moves to NeedsAttention.
+The app checks for new mail every 30 seconds through the authenticated Hono service, and only while a session token is present. Nothing is visible during a check. When new mail arrives, the mail list refreshes on its own. A manual refresh (`poll_now`) starts a check immediately; it is exposed in the Tauri command surface and runs the same loop as the background task. Polls are single-flight, so a trigger during a running poll is coalesced into it. A transient failure, meaning a network or DNS error, a timeout, or an HTTP 408, 429, or 5xx, moves through Retrying and back to Idle, unnoticed by the user. A Hono 401 means the session is missing, invalid, or expired: the backend clears the stored token, parks the loop, and emits `poll-auth-error` with code `session_expired`, and the frontend returns to the login screen. Logging in again stores a fresh token and starts a poll immediately. On the first successful 2xx list cycle the backend clears the parked state and emits `mail-refresh`. Any other non-2xx is logged and skipped for that cycle without pausing. A 429 or a 5xx stays in Retrying; only a 401 moves to SessionExpired.
+
+The mail view subscribes to both events and then calls `poll_now` once on mount, so a startup poll that ran before the webview was listening still surfaces its auth state. A manual `poll_now` is allowed while the loop is parked, so a user can retry without logging in again, but it is a no-op when no session token is present.
 
 ## Account lifecycle
 
@@ -43,7 +46,7 @@ stateDiagram-v2
   Active --> Deleted: delete with confirmation
 ```
 
-Every account is a brand new email address the app mints, such as `jazz-hornet-42@example.com`. An account is Active from the moment it is minted; there is no separate pending state, and it is backed by one row in the `accounts` table. Sending and receiving still require the domain to be verified and its DNS records to have propagated, so an account created before that starts working as soon as the domain is ready. The user can delete an account permanently after confirming. Deleting an account also removes its messages.
+Every account is a brand new email address the app mints, such as `jazz-hornet-42@example.com`. An account is Active from the moment it is minted; there is no separate pending state, and it is backed by one row in the `accounts` table. Sending and receiving require an active session, and the server's mail domain must be verified with its DNS records propagated before mail flows. An account created before the server is ready starts working as soon as it is. The user can delete an account permanently after confirming. Deleting an account also removes its messages.
 
 ## Message flow
 

@@ -28,15 +28,15 @@ Why: a desktop app owns its data and its polling loop, so mail arrives without t
 
 ### 2. "Add account creates a new email" means a minted address
 
-Adding an account mints a fresh address on a domain the user owns, for example `jazz-hornet-42@example.com`. The address can both send and receive. Minting is local: two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) supply one word of each, plus an integer 1..=999, all chosen with the `rand` crate's CSPRNG; the local part is `adjective-noun-number`, and the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again. No provisioning API call is needed.
+Adding an account mints a fresh address on the server's mail domain, for example `jazz-hornet-42@example.com`. The address can both send and receive. Minting is local: two bundled static word lists in `accounts.rs` (about 128 adjectives and 128 nouns) supply one word of each, plus an integer 1..=999, all chosen with the `rand` crate's CSPRNG; the local part is `adjective-noun-number`, and the insert retries up to 5 times on a UNIQUE conflict. If all five attempts still collide, minting fails and the app returns an error so the user can try again. No provisioning API call is needed.
 
 Why: the core promise of nullinbox is that a new identity costs one click. Local minting means the address exists instantly, and it works immediately because Resend accepts mail for any address at a verified domain.
 
 ### 3. Backend: all Rust inside the Tauri process
 
-The backend is Rust inside the Tauri process. There is no Node, no second process, and no public webhook URL. The Resend API key lives only in the Rust process, never in the browser or JS frontend. The key is entered once on the first-run setup screen; the Rust process receives it there, validates it, and stores it, and it is never returned to the frontend. The key must be non-empty, contain no whitespace, and start with `re_`; the app rejects a key that fails this before storing it, and Resend confirms full validity on the first API call.
+The backend is Rust inside the Tauri process. There is no Node runtime in the client, no second client process, and no public webhook URL. The Rust process owns local SQLite, the Hono HTTP client, and the signed session token. There is no Resend key in the client: it logs in against the Hono service with a username and password, stores only the returned session token in the operating system credential store, and sends and receives mail through Hono. The password is used for the login request and then discarded; it is never stored.
 
-Why: the API key is a secret. Keeping it in the Rust process, the desktop equivalent of a server side, is the simplest way to keep it out of the frontend.
+Why: the Resend key belongs on the server, where a distributed binary cannot expose it. The client holds a short-lived session token in the OS credential store instead, and never sees the key or keeps the password.
 
 ### 4. Storage: SQLite via rusqlite
 
@@ -44,11 +44,11 @@ All data lives in SQLite through `rusqlite`, inside the Tauri process.
 
 Why: a single local file needs no database server and no network. It matches the desktop form factor and keeps every byte on the user's machine.
 
-### 5. Domain: the root domain the user owns
+### 5. Domain: the server's mail domain
 
-The app asks for the root domain the user owns. The app trims whitespace, strips one trailing dot, lowercases the domain, and validates it as a DNS name: at least one dot, each label 1 to 63 characters of letters, digits, or hyphens, no label starting or ending with a hyphen, no empty labels, and a total length of at most 253 characters. Internationalized names must be given in ASCII punycode; non-ASCII input is rejected with an error. The equivalent regular expression, applied after trimming and lowercasing, is `^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`, with a separate total-length check of 253 characters. DNS records are set in the Resend dashboard, outside the app. The caveat: putting Resend's MX record at the root routes all mail for that domain through Resend and replaces any existing mailbox there. Receiving also needs the domain's MX record pointed at Resend, which is separate from verifying the domain for sending; a verified sending domain is not by itself a working receiving route.
+The mail domain is fixed on the server and returned by a successful login. The app trims whitespace, strips one trailing dot, lowercases the domain, and validates it as a DNS name before storing it: at least one dot, each label 1 to 63 characters of letters, digits, or hyphens, no label starting or ending with a hyphen, no empty labels, and a total length of at most 253 characters. Internationalized names must be given in ASCII punycode; non-ASCII input is rejected with an error. The equivalent regular expression, applied after trimming and lowercasing, is `^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`, with a separate total-length check of 253 characters. The domain's DNS records, including the receiving MX record, are configured for the server outside the app; see [SETUP.md](SETUP.md). The caveat: putting Resend's MX record at the root routes all mail for that domain through Resend and replaces any existing mailbox there. Receiving also needs the domain's MX record pointed at Resend, which is separate from verifying the domain for sending.
 
-Why: Resend verifies a domain the user owns and then accepts mail for any address on it. The user should pick a domain reserved for nullinbox, and the setup flow must say so.
+Why: the server holds the Resend key and the mail domain, so the user supplies only a username and password. Local minting still needs the domain, so login returns it and the app stores it.
 
 ### 6. Minted address style: random word-pair plus number
 
@@ -58,9 +58,9 @@ Why: a person has to read and share these addresses. Word pairs are easy to say 
 
 ### 7. Receiving model: polling every 30 seconds
 
-A background Rust task polls Resend's receiving API every 30 seconds. No webhooks, no tunnels.
+A background Rust task polls the authenticated Hono receiving endpoint every 30 seconds. No webhooks, no tunnels, and no direct Resend call from the client.
 
-Why: polling is simple and well within Resend's limits. It needs no public URL and no extra infrastructure to host.
+Why: polling is simple and well within Resend's limits. It needs no public URL and no extra infrastructure to host, and routing it through Hono keeps the Resend key on the server.
 
 ### 8. v1 scope: core only
 
@@ -76,7 +76,7 @@ Why: a third persistent pane crowds small windows and steals attention. A dedica
 
 ### 10. Foreign mail: dropped silently
 
-The domain's MX route catches mail for any address at the domain. The app only stores and shows messages addressed to addresses it minted. Everything else is dropped silently.
+The domain's MX route catches mail for any address at the domain, and the Hono service returns received mail for the whole domain. The app only stores and shows messages addressed to addresses it minted. Everything else is dropped silently.
 
 Why: the user should never see mail meant for someone else. Silent drops keep the mail list honest and private without exposing foreign mail.
 
@@ -110,15 +110,15 @@ The UI uses the scaffolded React 19, Tailwind CSS, shadcn/ui components, and coo
 
 Why: the stack is already in the scaffold, is consistent, and produces clean components quickly. Reusing it avoids a new dependency debate.
 
-### 16. First-run setup screen
+### 16. Login screen instead of setup
 
-A first-run setup screen asks for the Resend API key and the domain, then stores them in the app config. In development the app can instead take the key and domain from the environment (`RESEND_KEY`, `DOMAIN`) as an override; production always uses this screen.
+On first launch the app shows a login screen that asks for a username and password. The backend posts them to the Hono service, stores the returned session token in the operating system credential store, and saves the returned mail domain in local config. There is no API-key or domain field in the client, and no environment override of them.
 
-Why: the app needs a key and a domain before it can send or receive. One screen at first run gets the user to a working mail list with the least friction.
+Why: the server holds the Resend key and the mail domain. A username and password gets the user to a working mail list without putting a secret in the client.
 
 ## Authenticated proxy decisions
 
-The following decisions define the authenticated proxy. The desktop client still implements the direct-Resend v1 described by decisions 1 through 16; the Hono service in `server/` implements decisions 17 through 21.
+The following decisions define the authenticated proxy. The desktop client and the Hono service in `server/` implement all of the decisions below together; decisions 1 through 16 describe the client, and decisions 17 through 21 describe the service boundary.
 
 ### 17. Email accounts: local to each device
 
@@ -154,9 +154,9 @@ Why: the product requires authentication without server-side account or message 
 
 This section walks the core flows and names the user need each feature serves.
 
-### First-run setup
+### Login
 
-On first launch the app shows the setup screen. It asks for the Resend API key and the domain, stores them in the config, and the app becomes ready.
+On first launch the app shows the login screen. The user enters a username and password; the backend stores the returned session token in the OS credential store and the mail domain in local config, and the app becomes ready. A later launch with a stored session starts ready and skips the login screen.
 
 User need: get to a working mail list with the least friction. Decision: 16.
 
@@ -168,7 +168,7 @@ User need: keep separate mail flows for each minted address without logging in o
 
 ### Adding an account mints an address
 
-Add account creates a fresh word-pair address on the user's domain, for example `jazz-hornet-42@example.com`. It can send and receive once the domain is verified and its DNS records have propagated.
+Add account creates a fresh word-pair address on the server's mail domain, for example `jazz-hornet-42@example.com`. It can send and receive while a session is active, once the domain is verified and its DNS records have propagated.
 
 User need: a new private identity at the cost of one click, with nothing to invent. Decision: 2, 6.
 
@@ -186,7 +186,7 @@ User need: focused reading of untrusted mail without risk. Decision: 9, 13.
 
 ### Compose and send
 
-Compose opens as a dialog. The user picks the sending account, writes a subject and body, and sends through Resend.
+Compose opens as a dialog. The user picks the sending account, writes a subject and body, and sends through the Hono service. If the session has expired, the draft is kept and the app returns to login so the user can re-authenticate and retry.
 
 User need: send a fresh message from a minted address. Decision: 8, 16.
 
@@ -210,7 +210,7 @@ User need: know a message carries a file, even though downloading is out of scop
 
 ### Foreign mail
 
-Mail addressed to anything but the user's minted addresses is dropped silently.
+Mail addressed to anything but the user's minted addresses is dropped silently. The service returns domain-wide mail; only the local account filter decides what is stored and shown.
 
 User need: only ever see mail meant for the user. Decision: 10.
 
@@ -226,4 +226,4 @@ These are explicitly not in v1. They are future work, not missing features.
 
 ## Future work
 
-The out-of-scope list above is the future work for the current local v1. Current behavior traces to decisions 1 through 16. Authenticated proxy behavior traces to decisions 17 through 21.
+The out-of-scope list above is the future work for the current release. Client behavior traces to decisions 1 through 16. The authenticated service boundary traces to decisions 17 through 21.

@@ -2,7 +2,7 @@
 
 This document describes how nullinbox stores data. It covers the SQLite schema and the TypeScript types shared with the frontend.
 
-The desktop app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all local storage; the frontend never touches the database directly. The separate Hono server stores users in Turso; see [User schema](#user-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
+The desktop app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all local storage; the frontend never touches the database directly. Mail is fetched from the authenticated Hono service, which proxies Resend and holds the Resend key; the client stores only what its local accounts match. The separate Hono server stores users in Turso; see [User schema](#user-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
 
 ## SQLite schema
 
@@ -13,7 +13,7 @@ CREATE TABLE config (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- keys: api_key, domain, theme ("system" | "light" | "dark")
+-- keys: domain, theme ("system" | "light" | "dark")
 
 CREATE TABLE accounts (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,7 +62,7 @@ CREATE TABLE schema_migrations (
 
 ### Tables
 
-- `config`: a key-value store for app settings. `config.rs` owns it. It holds the Resend API key, the domain, and the theme.
+- `config`: a key-value store for app settings. `config.rs` owns it. It holds the login domain (written on a successful login and used to mint local addresses) and the theme.
 - `accounts`: the minted addresses. `accounts.rs` owns it. Each row is one address such as `jazz-hornet-42@example.com`. `name` is derived from the address: the local part title-cased, such as `Jazz Hornet 42` for `jazz-hornet-42@example.com`. Deleting an account cascades to its messages.
 - `messages`: inbound mail. `mail.rs` owns it. Each row is one received message addressed to a minted account.
 - `attachments`: metadata for message attachments. `mail.rs` owns it. Rows link to a message and cascade on delete.
@@ -90,7 +90,7 @@ Deleting a message removes its `messages` row and records its `resend_email_id` 
 
 ## Foreign-mail rule
 
-The domain MX route catches mail for any address at the domain. A received email can carry several recipients in its `to` array. Minted account addresses are always stored lowercase. The app lowercases and trims each incoming recipient and compares it against the lowercase stored address; the original recipient casing is preserved only in the `recipients` JSON. It stores the message if any recipient matches an address in `accounts`. When several recipients match different accounts, the message is assigned to the first matching account in the order Resend returns the recipients (first-match tie-break). The matched address is stored in `to_address`, the full original recipient list is stored in `recipients` as JSON, and the matching account is stored in `account_id`. Everything that matches no account is dropped silently.
+The Hono service returns received mail for the whole domain; each client filters it against its own `accounts`. The domain's MX route catches mail for any address at the domain. A received email can carry several recipients in its `to` array. Minted account addresses are always stored lowercase. The app lowercases and trims each incoming recipient and compares it against the lowercase stored address; the original recipient casing is preserved only in the `recipients` JSON. It stores the message if any recipient matches an address in `accounts`. When several recipients match different accounts, the message is assigned to the first matching account in the order Resend returns the recipients (first-match tie-break). The matched address is stored in `to_address`, the full original recipient list is stored in `recipients` as JSON, and the matching account is stored in `account_id`. Everything that matches no account is dropped silently.
 
 ## Frontend types
 
@@ -186,7 +186,7 @@ Optional fields never invalidate the message. A malformed optional value is stor
 
 ## User schema
 
-The current repository uses only the local SQLite schema above. The Hono service in `server/` adds one Turso table for manually provisioned users.
+The desktop client uses the local SQLite schema above. The Hono service in `server/` adds one Turso table for manually provisioned users.
 
 ```sql
 CREATE TABLE users (
