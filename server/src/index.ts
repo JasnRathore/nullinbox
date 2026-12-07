@@ -1,4 +1,4 @@
-import { createApp } from "./app.js";
+import { createApp } from "./create-app.js";
 import { createDeps } from "./deps.js";
 import type { Deps } from "./types.js";
 

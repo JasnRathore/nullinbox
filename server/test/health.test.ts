@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appWith, makeDeps, TEST_ENV, FakeUserStore } from "./helpers.js";
-import { createApp } from "../src/app.js";
+import { createApp } from "../src/create-app.js";
 import { createDeps } from "../src/deps.js";
 
 describe("GET /health", () => {
