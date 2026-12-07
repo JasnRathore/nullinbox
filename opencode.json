@@ -4,7 +4,25 @@
       "linear": {
         "type": "remote",
         "url": "https://mcp.linear.app/mcp"
+      },
+      "pixlpin": {
+        "type": "remote",
+        "url": "https://pixlpin.com/api/mcp"
+      },
+      "inspo": {
+        "type": "remote",
+        "url": "https://inspomcp.dev/api/mcp"
       }
+    },
+    "shadcn": {
+      "type": "local",
+      "command": [
+        "npx",
+        "shadcn@latest",
+        "mcp"
+      ],
+      "enabled": true
     }
-  }
+  },
+  "$schema": "https://opencode.ai/config.json"
 }
