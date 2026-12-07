@@ -30,10 +30,6 @@ impl CmdError {
         Self::new("migration_error", message)
     }
 
-    pub fn invalid_api_key(message: impl Into<String>) -> Self {
-        Self::new("invalid_api_key", message)
-    }
-
     pub fn invalid_domain(message: impl Into<String>) -> Self {
         Self::new("invalid_domain", message)
     }

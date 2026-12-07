@@ -154,8 +154,7 @@ impl AppState {
         self.poll_paused.store(true, Ordering::SeqCst);
     }
 
-    /// Clear the NeedsAttention pause. Called on a successful cycle and by
-    /// `save_config`.
+    /// Clear the NeedsAttention pause. Called on a successful cycle.
     pub fn resume_polling(&self) {
         self.poll_paused.store(false, Ordering::SeqCst);
     }

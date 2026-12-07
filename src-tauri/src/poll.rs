@@ -172,10 +172,7 @@ mod tests {
     fn state_with(base_url: &str, name: &str) -> AppState {
         let conn = crate::db::open(&temp_db(name)).unwrap();
         let config = Config {
-            stored_api_key: Some("re_test".into()),
             stored_domain: Some("example.com".into()),
-            env_api_key: None,
-            env_domain: None,
             theme: Theme::System,
         };
         let state = AppState::with_hono_origin(conn, config, base_url.to_string());

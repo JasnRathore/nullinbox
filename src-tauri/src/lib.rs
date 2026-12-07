@@ -16,15 +16,10 @@ mod testing;
 use tauri::{AppHandle, Manager, State};
 
 use accounts::Account;
-use config::{AuthStatus, Settings, SetupStatus};
+use config::{AuthStatus, Settings};
 use error::CmdError;
 use session::SessionStore;
 use state::AppState;
-
-#[tauri::command]
-fn get_setup_status(state: State<'_, AppState>) -> Result<SetupStatus, CmdError> {
-    config::setup_status(state.inner())
-}
 
 #[tauri::command]
 fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
@@ -54,20 +49,6 @@ async fn login(
 #[tauri::command]
 fn logout(state: State<'_, AppState>) -> Result<(), CmdError> {
     config::logout(state.inner())
-}
-
-#[tauri::command]
-fn save_config(
-    state: State<'_, AppState>,
-    app: AppHandle,
-    api_key: String,
-    domain: String,
-) -> Result<(), CmdError> {
-    config::save_config(state.inner(), api_key, domain)?;
-    // Saving settings triggers an immediate poll. See docs/ARCHITECTURE.md,
-    // "Tauri command surface".
-    poll::poll_now(state.inner(), &app);
-    Ok(())
 }
 
 #[tauri::command]
@@ -138,10 +119,6 @@ fn poll_now(state: State<'_, AppState>, app: AppHandle) -> Result<(), CmdError> 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Development convenience: a `.env` at the repo root supplies RESEND_KEY and
-    // DOMAIN as an override of the stored config. Ignored when absent.
-    dotenvy::dotenv().ok();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -167,11 +144,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_setup_status,
             get_auth_status,
             login,
             logout,
-            save_config,
             get_settings,
             set_theme,
             list_accounts,

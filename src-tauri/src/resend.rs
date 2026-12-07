@@ -14,8 +14,8 @@ use serde::Deserialize;
 /// docs/ARCHITECTURE.md, "Polling loop", and docs/STATES.md, "Polling loop".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryClass {
-    /// HTTP 401 or 403, or a 400/422 whose message names the API key: the key
-    /// is bad or missing. Park in NeedsAttention.
+    /// HTTP 401: the session token is missing, invalid, or expired. Park in
+    /// NeedsAttention and reauthenticate.
     Auth,
     /// HTTP 408, 429, a 5xx, or a transport failure: retry on the next cycle.
     Transient,

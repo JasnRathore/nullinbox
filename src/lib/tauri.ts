@@ -12,15 +12,6 @@ export interface CmdError {
   message: string;
 }
 
-/** Where the effective API key and domain come from. */
-export type ConfigSource = "env" | "sqlite";
-
-export interface SetupStatus {
-  configured: boolean;
-  domain: string | null;
-  configSource: ConfigSource;
-}
-
 /** The payload of `get_auth_status` and `login`. */
 export interface AuthStatus {
   authenticated: boolean;
@@ -89,10 +80,6 @@ export interface SendReceipt {
   id: string;
 }
 
-export function getSetupStatus(): Promise<SetupStatus> {
-  return invoke<SetupStatus>("get_setup_status");
-}
-
 /** Whether a session is active, and the effective mail domain. */
 export function getAuthStatus(): Promise<AuthStatus> {
   return invoke<AuthStatus>("get_auth_status");
@@ -110,10 +97,6 @@ export function login(username: string, password: string): Promise<AuthStatus> {
 /** Delete the stored session. Accounts and messages stay on the device. */
 export function logout(): Promise<void> {
   return invoke<void>("logout");
-}
-
-export function saveConfig(apiKey: string, domain: string): Promise<void> {
-  return invoke<void>("save_config", { apiKey, domain });
 }
 
 export function getSettings(): Promise<Settings> {

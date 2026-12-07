@@ -207,10 +207,7 @@ mod tests {
     fn state_with_domain(name: &str, domain: &str) -> AppState {
         let conn = crate::db::open(&temp_db(name)).unwrap();
         let config = Config {
-            stored_api_key: Some("re_test".into()),
             stored_domain: Some(domain.into()),
-            env_api_key: None,
-            env_domain: None,
             theme: Theme::System,
         };
         AppState::new(conn, config)
