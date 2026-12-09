@@ -34,7 +34,7 @@ Why: the core promise of nullinbox is that a new identity costs one click. Local
 
 ### 3. Backend: all Rust inside the Tauri process
 
-The backend is Rust inside the Tauri process. There is no Node runtime in the client, no second client process, and no public webhook URL. The Rust process owns local SQLite, the Hono HTTP client, and the signed session token. There is no Resend key in the client: it logs in against the Hono service with a username and password, stores only the returned session token in the operating system credential store, and sends and receives mail through Hono. The password is used for the login request and then discarded; it is never stored.
+The backend is Rust inside the Tauri process. There is no Node runtime in the client, no second client process, and no public webhook URL. The Rust process owns local SQLite, the API HTTP client, and the signed session token. There is no Resend key in the client: it logs in against the API with a username and password, stores only the returned session token in the operating system credential store, and sends and receives mail through the API. The password is used for the login request and then discarded; it is never stored.
 
 Why: the Resend key belongs on the server, where a distributed binary cannot expose it. The client holds a short-lived session token in the OS credential store instead, and never sees the key or keeps the password.
 
@@ -60,7 +60,7 @@ Why: a person has to read and share these addresses. Word pairs are easy to say 
 
 A background Rust task polls the authenticated Hono receiving endpoint every 30 seconds. No webhooks, no tunnels, and no direct Resend call from the client.
 
-Why: polling is simple and well within Resend's limits. It needs no public URL and no extra infrastructure to host, and routing it through Hono keeps the Resend key on the server.
+Why: polling is simple and well within Resend's limits. It needs no public URL and no extra infrastructure to host, and routing it through the API keeps the Resend key on the server.
 
 ### 8. v1 scope: core only
 
@@ -76,7 +76,7 @@ Why: a third persistent pane crowds small windows and steals attention. A dedica
 
 ### 10. Foreign mail: dropped silently
 
-The domain's MX route catches mail for any address at the domain, and the Hono service returns received mail for the whole domain. The app only stores and shows messages addressed to addresses it minted. Everything else is dropped silently.
+The domain's MX route catches mail for any address at the domain, and the API returns received mail for the whole domain. The app only stores and shows messages addressed to addresses it minted. Everything else is dropped silently.
 
 Why: the user should never see mail meant for someone else. Silent drops keep the mail list honest and private without exposing foreign mail.
 
@@ -112,13 +112,13 @@ Why: the stack is already in the scaffold, is consistent, and produces clean com
 
 ### 16. Login screen instead of setup
 
-On first launch the app shows a login screen that asks for a username and password. The backend posts them to the Hono service, stores the returned session token in the operating system credential store, and saves the returned mail domain in local config. There is no API-key or domain field in the client, and no environment override of them.
+On first launch the app shows a login screen that asks for a username and password. The backend posts them to the API, stores the returned session token in the operating system credential store, and saves the returned mail domain in local config. There is no API-key or domain field in the client, and no environment override of them.
 
 Why: the server holds the Resend key and the mail domain. A username and password gets the user to a working mail list without putting a secret in the client.
 
 ## Authenticated proxy decisions
 
-The following decisions define the authenticated proxy. The desktop client and the Hono service in `server/` implement all of the decisions below together; decisions 1 through 16 describe the client, and decisions 17 through 21 describe the service boundary.
+The following decisions define the authenticated proxy. The clients and the API in `server/` implement all of the decisions below together; decisions 1 through 16 describe the client, and decisions 17 through 21 describe the service boundary.
 
 ### 17. Email accounts: local to each device
 
@@ -140,7 +140,7 @@ Why: users should need only their username and password. A Resend key in a distr
 
 ### 20. Deployment: Vercel with server-side environment variables
 
-Hono runs on Vercel behind its public HTTPS domain. Vercel stores the mail domain, Resend key, session-signing secret, Turso URL, and Turso auth token as server-side environment variables. Client binaries contain only the public Hono origin and no access codes.
+The API runs on Vercel behind its public HTTPS domain. Vercel stores the mail domain, Resend key, session-signing secret, Turso URL, and Turso auth token as server-side environment variables. Client binaries contain only the public API origin and no access codes.
 
 Why: this deployment keeps credentials out of desktop and Android packages. HTTPS hides requests from outside network observers. An embedded code could not hide from a device owner or prove that a request came from a genuine binary, so it would add complexity without dependable security.
 
@@ -149,6 +149,38 @@ Why: this deployment keeps credentials out of desktop and Android packages. HTTP
 Turso stores users only. Each device stores accounts, messages, attachments, read state, and deletion tombstones in its local SQLite database. A new device starts with no local accounts and can fetch only messages that remain within Resend's retention period after accounts are created locally.
 
 Why: the product requires authentication without server-side account or message persistence. This boundary leaves the current local account and message lifecycles intact.
+
+## Web platform decisions
+
+Decisions 22 through 28 define the web platform and the shared UI. The full plan, flows, and migration order live in [WEB_PLATFORM.md](./WEB_PLATFORM.md).
+
+### 22. Web framework: Next.js with the App Router
+
+The deployable web app is Next.js. It serves the UI and mounts the existing Hono app at `/api`. Why: one deployment serves the authenticated UI and the API, and the route logic and tests survive the move. Astro would still need a server adapter and a separate API surface, and porting the handlers into Next route files would duplicate working code.
+
+### 23. Domains: web and API on a subdomain, mail on the root
+
+The web app and API origin is `https://mail.nullinbox.fun`. The mail domain stays `nullinbox.fun`, so minted addresses keep that domain. Why: the web host needs an HTTPS Vercel origin, and mail needs the Resend DKIM, SPF, and MX records on the address domain. Splitting them lets the web host change without touching the MX route.
+
+### 24. Shared packages: `@nullinbox/client` and `@nullinbox/ui`
+
+The UI is one local package. The data contract is another. `@nullinbox/client` owns the domain types, the `MailClient` interface, the React provider, and the theme provider. `@nullinbox/ui` owns the primitives and the app components and reads data only through `useMailClient()`. Why: a UI change lands once, and neither app imports the other's runtime.
+
+### 25. Web storage: browser-local IndexedDB
+
+The web app stores accounts, messages, attachments, read state, and tombstones in IndexedDB. It mints locally and filters domain-wide mail against its own accounts. Why: the API stores users only. A server-side mail store would add ownership, sync, read state, and a new privacy boundary. The cost is that clearing site data loses local mail, the same as reinstalling the native app.
+
+### 26. Web session: httpOnly cookie bridge
+
+The web app logs in through `/api/session`, which sets the signed token in an httpOnly, Secure, SameSite=Lax cookie. A proxy adds the bearer token to API requests. Native clients keep bearer tokens. Why: page scripts never read the token, and the native path does not change.
+
+### 27. Web polling: a foreground timer
+
+The web app polls every 30 seconds while a session exists and the document is visible. Events use an in-process emitter. Why: a browser tab cannot run a durable background task without a service worker and push. The native app remains the background client.
+
+### 28. Migration order: expand, migrate callers, contract
+
+Add the workspace and the Next app beside the old code, move the callers to the shared packages, then delete the legacy Hono Vercel entry and the direct imports. Why: the shared package change touches every component, and each phase ends in a check.
 
 ## User flows
 
@@ -186,7 +218,7 @@ User need: focused reading of untrusted mail without risk. Decision: 9, 13.
 
 ### Compose and send
 
-Compose opens as a dialog. The user picks the sending account, writes a subject and body, and sends through the Hono service. If the session has expired, the draft is kept and the app returns to login so the user can re-authenticate and retry.
+Compose opens as a dialog. The user picks the sending account, writes a subject and body, and sends through the API. If the session has expired, the draft is kept and the app returns to login so the user can re-authenticate and retry.
 
 User need: send a fresh message from a minted address. Decision: 8, 16.
 

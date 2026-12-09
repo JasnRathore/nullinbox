@@ -2,7 +2,7 @@
 
 This document describes how nullinbox stores data. It covers the SQLite schema and the TypeScript types shared with the frontend.
 
-The desktop app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all local storage; the frontend never touches the database directly. Mail is fetched from the authenticated Hono service, which proxies Resend and holds the Resend key; the client stores only what its local accounts match. The separate Hono server stores users in Turso; see [User schema](#user-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
+The native app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all native local storage; the frontend never touches the database directly. The web app stores the same kinds of state in browser IndexedDB; see [Web IndexedDB store](#web-indexeddb-store). Mail is fetched from the authenticated API, which proxies Resend and holds the Resend key; each client stores only what its local accounts match. The API stores users in Turso; see [User schema](#user-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
 
 ## SQLite schema
 
@@ -90,7 +90,7 @@ Deleting a message removes its `messages` row and records its `resend_email_id` 
 
 ## Foreign-mail rule
 
-The Hono service returns received mail for the whole domain; each client filters it against its own `accounts`. The domain's MX route catches mail for any address at the domain. A received email can carry several recipients in its `to` array. Minted account addresses are always stored lowercase. The app lowercases and trims each incoming recipient and compares it against the lowercase stored address; the original recipient casing is preserved only in the `recipients` JSON. It stores the message if any recipient matches an address in `accounts`. When several recipients match different accounts, the message is assigned to the first matching account in the order Resend returns the recipients (first-match tie-break). The matched address is stored in `to_address`, the full original recipient list is stored in `recipients` as JSON, and the matching account is stored in `account_id`. Everything that matches no account is dropped silently.
+The API returns received mail for the whole domain; each client filters it against its own `accounts`. The domain's MX route catches mail for any address at the domain. A received email can carry several recipients in its `to` array. Minted account addresses are always stored lowercase. The app lowercases and trims each incoming recipient and compares it against the lowercase stored address; the original recipient casing is preserved only in the `recipients` JSON. It stores the message if any recipient matches an address in `accounts`. When several recipients match different accounts, the message is assigned to the first matching account in the order Resend returns the recipients (first-match tie-break). The matched address is stored in `to_address`, the full original recipient list is stored in `recipients` as JSON, and the matching account is stored in `account_id`. Everything that matches no account is dropped silently.
 
 ## Frontend types
 
@@ -184,9 +184,25 @@ Optional fields never invalidate the message. A malformed optional value is stor
 - Timestamps: `created_at`, `received_at`, and `applied_at` are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 - Read state: `is_read` defaults to 0, so a stored message starts unread. Opening a message sets it to 1.
 
+## Web IndexedDB store
+
+The web app has no SQLite. It stores the same local state in IndexedDB, with one object store per SQLite table. The field names match the frontend types, not the SQL column names.
+
+| Store | Key | Fields |
+| --- | --- | --- |
+| `config` | `key` | `key`, `value` |
+| `accounts` | `id` | `id`, `address`, `name`, `createdAt` |
+| `messages` | `id` | `id`, `accountId`, `resendEmailId`, `fromAddress`, `toAddress`, `recipients`, `cc`, `bcc`, `subject`, `bodyText`, `bodyHtml`, `messageId`, `headers`, `receivedAt`, `isRead` |
+| `attachments` | `id` | `id`, `messageId`, `filename`, `contentType`, `contentDisposition`, `contentId`, `size` |
+| `deletedMessages` | `resendEmailId` | `resendEmailId`, `deletedAt` |
+
+The `messages` store has an index on `accountId` and an index on `receivedAt` for newest-first listing. The unique `resendEmailId` makes a poll insert idempotent. A delete removes the message row and writes a tombstone in one transaction.
+
+The web client applies the same foreign-mail rule as the native app. It lowercases and trims each recipient, matches against its own addresses, assigns the message to the first matching account, and drops everything else. It sanitizes `bodyHtml` before rendering, because the browser receives untrusted HTML and cannot reuse the Rust `ammonia` pass.
+
 ## User schema
 
-The desktop client uses the local SQLite schema above. The Hono service in `server/` adds one Turso table for manually provisioned users.
+The native and web clients use the local stores above. The API in `server/` adds one Turso table for manually provisioned users.
 
 ```sql
 CREATE TABLE users (
@@ -208,20 +224,20 @@ created before the admin flag existed; existing rows default to 0.
 
 ### Authentication rules
 
-- An administrator inserts rows into `users`. Hono exposes no public operation that creates a user.
-- `is_admin = 1` grants the admin routes. Hono reads `is_admin` from Turso on every request and never trusts it from the token, so revoking it takes effect on the user's next request.
+- An administrator inserts rows into `users`. The API exposes no public operation that creates a user.
+- `is_admin = 1` grants the admin routes. The API reads `is_admin` from Turso on every request and never trusts it from the token, so revoking it takes effect on the user's next request.
 - `password_hash` contains an Argon2id or bcrypt hash, never a plaintext password.
-- Hono signs an expiring session token after verifying the password. The token contains the user ID and expiry, not the password or password hash.
-- Hono verifies the token signature and expiry on every request. It also checks that the user ID still exists in `users`.
+- The API signs an expiring session token after verifying the password. The token contains the user ID and expiry, not the password or password hash.
+- The API verifies the token signature and expiry on every request. It also checks that the user ID still exists in `users`.
 - Deleting a user revokes access on the next request. Password changes do not invalidate existing tokens before they expire.
 - Turso has no `sessions` table. Logout deletes the client token without changing Turso.
 
-### Relationship to local SQLite
+### Relationship to local storage
 
-The local `accounts`, `messages`, `attachments`, and `deleted_messages` tables remain unchanged. Account IDs and addresses are local to each installation. Hono does not copy them into Turso or restore them on another device.
+The local `accounts`, `messages`, `attachments`, and `deleted_messages` tables remain unchanged. The web IndexedDB stores mirror them. Account IDs and addresses are local to each device or browser. The API does not copy them into Turso or restore them on another device.
 
-Different devices can mint the same local account ID for different addresses because those IDs have no server-wide meaning. Address uniqueness is also local. Each client continues to filter domain-wide received mail against its own `accounts` table.
+Different devices or browsers can mint the same local account ID for different addresses because those IDs have no server-wide meaning. Address uniqueness is also local. Each client continues to filter domain-wide received mail against its own accounts.
 
-Signed session tokens stay in the operating system credential store. They do not go into the local SQLite database or the React frontend's local storage. The mail domain returned by login is not secret. The client stores it in local `config` so the existing account-minting path can use it.
+Native session tokens stay in the operating system credential store. The web session token stays in an httpOnly cookie. Neither goes into the mail store. The mail domain returned by login is not secret. Each client stores it in local config so account minting can use it.
 
-Neither accounts nor messages have a server-side recovery path. Restoring them requires the original local database. Message reimport also depends on Resend's remaining retention window and the addresses present on that device.
+Neither accounts nor messages have a server-side recovery path. Restoring them requires the original local database or browser store. Message reimport also depends on Resend's remaining retention window and the addresses present on that device.

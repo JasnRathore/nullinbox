@@ -1,12 +1,12 @@
 # nullinbox setup
 
-nullinbox is a native desktop email client that sends and receives mail through an authenticated Hono service. The service holds the Resend key and the mail domain; the client logs in with a username and password. See the [server configuration](ARCHITECTURE.md#server-configuration) and [SERVER.md](SERVER.md) for the service.
+nullinbox is a native and web email client that sends and receives mail through an authenticated API. The API holds the Resend key and the mail domain; each client logs in with a username and password. The web app and API run at `https://mail.nullinbox.fun`. The mail domain stays `nullinbox.fun`. See the [server configuration](ARCHITECTURE.md#server-configuration), [SERVER.md](SERVER.md), and [WEB_PLATFORM.md](WEB_PLATFORM.md).
 
-Setup has two parts. An administrator configures the server once (Resend account, verified domain, receiving MX record, Turso, and at least one user). The user then installs the client and logs in. The client has no Resend key and no domain field; login supplies the mail domain.
+Setup has three parts. An administrator configures the API and DNS once (Resend account, verified domain, receiving MX record, Turso, the `mail` subdomain, and at least one user). The user then opens the web app or installs a native client and logs in. The client has no Resend key and no domain field; login supplies the mail domain.
 
-## 1. Set up the server
+## 1. Set up the API and DNS
 
-The server is a Hono service in `server/` deployed to Vercel with a Turso user store. It needs:
+The API is a Next.js app in `apps/web` deployed to Vercel with a Turso user store. It mounts the Hono app from `server/` at `/api`. It needs:
 
 - A Resend account and a Full access (`full_access`) API key, so the service can both send mail and read received mail. A Sending access (`sending_access`) key is send-only and fails on the receiving endpoints.
 - A domain added to the Resend dashboard with its DKIM and SPF TXT records, so the service can send `from:` any address at that domain.
@@ -14,6 +14,8 @@ The server is a Hono service in `server/` deployed to Vercel with a Turso user s
 - A Turso database and at least one provisioned user.
 
 See [SERVER.md](SERVER.md) for the environment variables, the manual user provisioning command, and the Vercel deployment steps. The deployment origin must be HTTPS; client builds contain only that origin.
+
+Point the `mail.nullinbox.fun` host at Vercel. Keep the Resend DKIM, SPF, and MX records on `nullinbox.fun`. Do not move the MX record to the `mail` subdomain, because minted addresses use the root domain.
 
 ### 1a. Verify the domain
 
@@ -31,17 +33,17 @@ Root-domain caveat: an MX record at the root domain routes all mail for that dom
 
 Escape hatch: put the MX record on a subdomain instead, such as `inbound.domain.com`. The rest of the domain keeps its existing mail routing. nullinbox mints addresses at the domain the service is configured with, so configure the service's `DOMAIN` as that subdomain. When you use a subdomain, verify that subdomain for sending (DKIM and SPF) and point its MX record at Resend too; sending and receiving on the subdomain are configured separately from the parent.
 
-## 2. Log in from the app
+## 2. Log in from a client
 
-Install the nullinbox desktop app for your platform and launch it. On first run the login screen appears. Enter the username and password the administrator provisioned.
+Open `https://mail.nullinbox.fun`, or install the nullinbox desktop app for your platform and launch it. On first run the login screen appears. Enter the username and password the administrator provisioned.
 
-The backend posts the credentials to the service over HTTPS, stores the returned session token in the operating system credential store, and saves the returned mail domain in local config. The app never stores the password, and it never holds a Resend key. A later launch with a stored session starts ready and skips the login screen.
+The native app posts the credentials to the API over HTTPS, stores the returned session token in the operating system credential store, and saves the returned mail domain in local config. The web app posts to `/api/session`, which sets the token in an httpOnly cookie. Neither client stores the password, and neither client holds a Resend key. A later visit with a stored session starts ready and skips the login screen.
 
 After logging in, add your first account. nullinbox mints the address locally from the login domain, and it can then send and receive.
 
-The app polls the service every 30 seconds from a background Rust task. That is well within Resend's limits. If the session expires (a Hono 401), the token is cleared, the app returns to the login screen, and any unsent compose draft is kept so you can re-authenticate and retry.
+The native app polls the API every 30 seconds from a background Rust task. The web app polls while its tab is open and the document is visible. Both are well within Resend's limits. If the session expires (an API 401), the session is cleared, the client returns to the login screen, and any unsent compose draft is kept so you can re-authenticate and retry.
 
-For development, the client's Hono origin defaults to the production service and can be overridden with the `HONO_ORIGIN` environment variable, for example to point at a local server.
+For development, the native client's API base defaults to the production service and can be overridden with the `NULLINBOX_API_BASE` environment variable, for example to point at a local server.
 
 ## 3. Quotas and limits
 
@@ -62,7 +64,7 @@ The Resend key must never be exposed in a browser or desktop JS frontend. In nul
 
 Login fails: the service returns `401 unauthorized` for an unknown username or a wrong password, and `429 too_many_attempts` after too many failures. Check the username and password, and have the administrator confirm the user is provisioned (see [SERVER.md](SERVER.md)).
 
-Session expired: a `401` while the app is running clears the stored token and returns to the login screen. Log in again; an unsent compose draft is kept.
+Session expired: a `401` while a client is running clears the stored session and returns to the login screen. Log in again; an unsent compose draft is kept.
 
 Domain not verified: check that the DKIM and SPF TXT records are present and correct. Verification can take up to 72 hours.
 
@@ -78,9 +80,9 @@ Server key rejected: a `sending_access` or restricted `RESEND_KEY` fails on the 
 
 Resetting a bad client state: there is no API key in the client to reset. Log out and log back in; the stored domain is kept across the next login.
 
-## Hono server environment
+## API environment
 
-The Hono server in `server/` loads its local configuration from the root `.env`. That environment supplies `RESEND_KEY`, `DOMAIN`, `TURSO_URL`, and `TURSO_TOKEN`. It also needs a separate random `SESSION_SECRET` for signed sessions. Do not reuse `TURSO_TOKEN` as the signing secret. The offline unit tests use fakes and need none of these values. `server/.env.example` lists the names with no values, and [SERVER.md](SERVER.md) covers running and deploying the server.
+The Next.js app in `apps/web` loads its local configuration from the root `.env`. That environment supplies `RESEND_KEY`, `DOMAIN`, `TURSO_URL`, and `TURSO_TOKEN`. It also needs a separate random `SESSION_SECRET` for signed sessions. Do not reuse `TURSO_TOKEN` as the signing secret. The offline unit tests use fakes and need none of these values. `server/.env.example` lists the names with no values, and [SERVER.md](SERVER.md) covers running and deploying the API.
 
 Keep `.env` out of version control. Documentation, tickets, logs, and client binaries must contain variable names only, never the values. Use the same names in Vercel when deploying the service.
 

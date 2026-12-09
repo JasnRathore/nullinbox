@@ -34,9 +34,27 @@ stateDiagram-v2
   LoggedOut --> Idle: login succeeds
 ```
 
-The app checks for new mail every 30 seconds through the authenticated Hono service, and only while a session token is present. Nothing is visible during a check. When new mail arrives, the mail list refreshes on its own. A manual refresh (`poll_now`) starts a check immediately; it is exposed in the Tauri command surface and runs the same loop as the background task. Polls are single-flight, so a trigger during a running poll is coalesced into it. A transient failure, meaning a network or DNS error, a timeout, or an HTTP 408, 429, or 5xx, moves through Retrying and back to Idle, unnoticed by the user. A Hono 401 means the session is missing, invalid, or expired: the backend clears the stored token, parks the loop, and emits `poll-auth-error` with code `session_expired`, and the frontend returns to the login screen. Logging in again stores a fresh token and starts a poll immediately. On the first successful 2xx list cycle the backend clears the parked state and emits `mail-refresh`. Any other non-2xx is logged and skipped for that cycle without pausing. A 429 or a 5xx stays in Retrying; only a 401 moves to SessionExpired.
+The native app checks for new mail every 30 seconds through the authenticated API, and only while a session token is present. Nothing is visible during a check. When new mail arrives, the mail list refreshes on its own. A manual refresh (`poll_now`) starts a check immediately; it is exposed in the Tauri command surface and runs the same loop as the background task. Polls are single-flight, so a trigger during a running poll is coalesced into it. A transient failure, meaning a network or DNS error, a timeout, or an HTTP 408, 429, or 5xx, moves through Retrying and back to Idle, unnoticed by the user. An API 401 means the session is missing, invalid, or expired: the backend clears the stored token, parks the loop, and emits `poll-auth-error` with code `session_expired`, and the frontend returns to the login screen. Logging in again stores a fresh token and starts a poll immediately. On the first successful 2xx list cycle the backend clears the parked state and emits `mail-refresh`. Any other non-2xx is logged and skipped for that cycle without pausing. A 429 or a 5xx stays in Retrying; only a 401 moves to SessionExpired.
 
 The mail view subscribes to both events and then calls `poll_now` once on mount, so a startup poll that ran before the webview was listening still surfaces its auth state. A manual `poll_now` is allowed while the loop is parked, so a user can retry without logging in again, but it is a no-op when no session token is present.
+
+## Web lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> LoggedOut: no session cookie
+  LoggedOut --> Ready: login succeeds, cookie set
+  [*] --> Ready: session cookie restored at load
+  Ready --> LoggedOut: log out
+  Ready --> LoggedOut: API 401 from a poll
+  Ready --> Hidden: tab becomes hidden
+  Hidden --> Ready: tab becomes visible, poll on resume
+  Ready --> [*]: tab closes or reloads
+```
+
+The web app is LoggedOut unless the httpOnly `ni_session` cookie is present. On load it calls `GET /api/session`, which reads the cookie and returns the auth status. A successful login sets the cookie through `POST /api/session`. The web app polls only while the document is visible. A hidden tab stops the timer, and the next visible state starts a poll. Closing the tab ends the client. Accounts, messages, and tombstones stay in IndexedDB and survive a reload.
+
+The web app uses the same mail states as the native app. A poll that returns an API 401 clears the web session through `DELETE /api/session` and returns to login.
 
 ## Account lifecycle
 

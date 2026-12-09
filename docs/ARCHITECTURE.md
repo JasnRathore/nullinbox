@@ -1,33 +1,49 @@
 # nullinbox architecture
 
-nullinbox is a native desktop email client that talks to an authenticated Hono service for every piece of mail plumbing. The desktop app is a Tauri 2 application (a Rust backend plus a React webview) that stores accounts, messages, attachments, read state, and deletion tombstones in local SQLite, and keeps only a signed session token in the operating system credential store. The Hono service, deployed on Vercel with a Turso user store, holds the Resend key and is the only component that calls Resend.
+nullinbox is a native and web email client that talks to an authenticated API for every piece of mail plumbing. The native app is a Tauri 2 application (a Rust backend plus a React webview) that stores accounts, messages, attachments, read state, and deletion tombstones in local SQLite, and keeps only a signed session token in the operating system credential store. The web app is a Next.js application that stores the same kinds of state in IndexedDB and keeps its session in an httpOnly cookie. Both render the shared components in `@nullinbox/ui`. The API, deployed on Vercel with a Turso user store, holds the Resend key and is the only component that calls Resend.
 
-There is no client Resend key and no direct Resend network path. The client logs in against Hono and sends and receives mail through it. See [SERVER.md](./SERVER.md) for the service itself.
+There is no client Resend key and no direct Resend network path. Every client logs in against the API and sends and receives mail through it. The web app and API live at `https://mail.nullinbox.fun`. The mail domain stays `nullinbox.fun`. See [SERVER.md](./SERVER.md) for the service and [WEB_PLATFORM.md](./WEB_PLATFORM.md) for the web platform plan.
 
 ## Native client model
 
 One process runs the client. The Rust backend and the React frontend live in the same Tauri app (identifier `com.jasn.nullinbox`).
 
-- Rust runs inside the Tauri process. It owns local SQLite, the Hono HTTP client, and the signed session token, and it talks to the Hono service over HTTPS.
-- React 19 + Vite runs in the Tauri webview. It has no direct network path to Resend or to the Hono service; every call goes through Rust.
+- Rust runs inside the Tauri process. It owns local SQLite, the API HTTP client, and the signed session token, and it talks to the API over HTTPS.
+- React 19 + Vite runs in the Tauri webview. It has no direct network path to Resend or to the API; every call goes through Rust.
 - The frontend invokes Rust commands with `invoke`, Tauri's IPC mechanism for calling backend commands. Typed wrappers live in `src/lib/tauri.ts`.
 - The session token exists only in the Rust process and in the OS credential store. It never reaches the webview.
 - The password reaches Rust only for the duration of a `login` call. It is never stored, and it never reaches the webview after the call returns.
 
+## Web client model
+
+The web app runs in a browser. It renders the same components as the native app and reaches the API over HTTPS on its own origin `https://mail.nullinbox.fun`.
+
+- Next.js serves the UI and mounts the Hono app at `/api`. See [WEB_PLATFORM.md](./WEB_PLATFORM.md).
+- The browser keeps accounts, messages, attachments, read state, and deletion tombstones in IndexedDB. It mints addresses locally, filters domain-wide received mail against its own accounts, and drops the rest.
+- The web app logs in through `POST /api/session`. The Next layer calls the Hono login, sets the token in an httpOnly `ni_session` cookie, and returns the auth status without the token. The web JavaScript never reads the token.
+- A proxy adds `Authorization: Bearer <token>` from the cookie before it forwards a request to the Hono app. Native clients keep sending bearer tokens.
+- The web app polls every 30 seconds while a session exists and the document is visible. It does not poll after the tab closes.
+
+## Shared packages
+
+The UI is shared. `@nullinbox/client` owns the domain types, the `MailClient` interface, its React provider and hook, and the theme provider. `@nullinbox/ui` owns the shadcn primitives, the app components, the icons, and the Tailwind theme CSS.
+
+The `MailClient` interface is the seam. The native app provides an adapter over Tauri `invoke` and `listen`. The web app provides an adapter over `fetch` and IndexedDB. A component reads data only through `useMailClient()`. No shared component imports `@tauri-apps/api`. See [WEB_PLATFORM.md](./WEB_PLATFORM.md) for the interface and the provider order.
+
 ## Module layout
 
-All backend modules live under `src-tauri/src`. Each line gives the module's responsibility and its state ownership.
+All native backend modules live under `src-tauri/src`. Each line gives the module's responsibility and its state ownership.
 
 - `lib.rs`: Tauri entry point. Builds `AppState`, restores any stored session, registers commands, and spawns the poll task.
-- `state.rs`: `AppState` holds the SQLite connection as a `Mutex<rusqlite::Connection>`, the effective config, the reusable `reqwest::Client`, the Hono origin, the in-memory session token, the `SessionStore` that persists it, and the poll single-flight and paused flags. Owns the DB connection, the HTTP client, and the session token.
+- `state.rs`: `AppState` holds the SQLite connection as a `Mutex<rusqlite::Connection>`, the effective config, the reusable `reqwest::Client`, the API base, the in-memory session token, the `SessionStore` that persists it, and the poll single-flight and paused flags. Owns the DB connection, the HTTP client, and the session token.
 - `config.rs`: load/save of the `domain` and `theme` config keys, theme validation, auth status, and the login-domain write. Owns no state; reads and writes the `config` table through the shared connection.
 - `db.rs`: SQLite connection setup, migrations, shared helper accessors. Owns the schema and connection setup.
 - `accounts.rs`: account CRUD and the word-pair address minting (`jazz-hornet-42@example.com`). Owns account rows and the minting rule.
 - `mail.rs`: the poll fetch/store, the foreign-mail filter, and list/get/mark-read/delete messages. Owns message rows and the foreign-mail filter.
-- `send.rs`: compose and send through Hono. Owns outbound sending.
-- `hono.rs`: the Hono service client, a thin `reqwest` client over the service's REST API. Logs in with `POST /auth/login`, reads received mail with `GET /mail/receiving`, and sends with `POST /mail/send`. Owns the wire format and the status-to-code mapping and has no state.
+- `send.rs`: compose and send through the API. Owns outbound sending.
+- `hono.rs`: the API client, a thin `reqwest` client over the service's REST API. Logs in with `POST /auth/login`, reads received mail with `GET /mail/receiving`, and sends with `POST /mail/send`. Owns the wire format and the status-to-code mapping and has no state.
 - `session.rs`: the `SessionStore` trait and its platform implementations, which persist only the signed session token, never the password. Desktop uses the OS credential store (keyring); Android uses an app-private file, since it has no keyring crate.
-- `resend.rs`: the shared receiving wire types and the retry classification the poll loop reads. Sending now runs through Hono, so this module no longer talks to Resend directly.
+- `resend.rs`: the shared receiving wire types and the retry classification the poll loop reads. Sending now runs through the API, so this module no longer talks to Resend directly.
 - `error.rs`: `CmdError`, the wire shape every command returns on failure.
 - `poll.rs`: the background task. Every 30 s it calls `mail.rs` to fetch and store new inbound mail, then emits an event to the frontend. Owns the poll loop and its pause policy, and only talks to `mail.rs`.
 
@@ -66,13 +82,13 @@ set_theme(theme: "system" | "light" | "dark") -> void
 poll_now() -> void
 ```
 
-`login` posts the username and password to `POST /auth/login` on the Hono service. On success it stores the returned session token in the OS credential store, saves the returned mail domain to local config, resumes polling, and starts an immediate poll. It returns the new auth status. The password is not stored.
+`login` posts the username and password to `POST /auth/login` on the API. On success it stores the returned session token in the OS credential store, saves the returned mail domain to local config, resumes polling, and starts an immediate poll. It returns the new auth status. The password is not stored.
 
 `logout` deletes the stored session token and clears the in-memory session. Accounts, messages, and the stored domain stay on the device.
 
 `get_auth_status` reports whether a session token is present and the effective mail domain.
 
-`send_email` builds the `from` address from the chosen account's minted address, validates that `to` is a non-empty string containing `@`, and sends through Hono with the stored session token, returning the Hono/Resend message id as `{ id }`. On failure it returns a mapped error: `invalid_recipient`, `unauthorized`, `rate_limited`, `server_error`, `network_error` (a timeout, a connection failure, or a Hono 503), or `unexpected_error` (any other status or a malformed response). A send against a missing or expired session returns `unauthorized`; the compose draft is parked so re-authenticating does not lose it. Sent mail is not stored locally in v1; only received mail is stored.
+`send_email` builds the `from` address from the chosen account's minted address, validates that `to` is a non-empty string containing `@`, and sends through the API with the stored session token, returning the Hono/Resend message id as `{ id }`. On failure it returns a mapped error: `invalid_recipient`, `unauthorized`, `rate_limited`, `server_error`, `network_error` (a timeout, a connection failure, or a Hono 503), or `unexpected_error` (any other status or a malformed response). A send against a missing or expired session returns `unauthorized`; the compose draft is parked so re-authenticating does not lose it. Sent mail is not stored locally in v1; only received mail is stored.
 
 `poll_now()` runs the same loop on demand. It is single-flight with the timer and emits `mail-refresh` when it finishes. A manual refresh is allowed while the loop is paused, so the user can retry without logging in again, but it is a no-op when no session is present.
 
@@ -108,9 +124,9 @@ The `Account`, `MessageSummary`, and `MessageFull` types are defined in [DATA_MO
 
 ## Polling loop
 
-`lib.rs` spawns the poll task at startup. Each cycle runs only while a session token is present. The loop runs every 30 seconds. Each cycle requests `GET /mail/receiving?limit=100` through Hono, newest first, then follows the `has_more` flag by passing `after=<last id>` until `has_more` is false. It also stops early on a page whose every message id is already stored locally or tombstoned. Foreign-mail ids are never known, so the early stop only applies to pages whose ids are all minted messages. The app never tight-loops; a domain that receives a lot of foreign mail may warrant a stored seen-id set in a later version. The poll relies on the unique `resend_email_id` insert for idempotency.
+`lib.rs` spawns the poll task at startup. Each cycle runs only while a session token is present. The loop runs every 30 seconds. Each cycle requests `GET /mail/receiving?limit=100` through the API, newest first, then follows the `has_more` flag by passing `after=<last id>` until `has_more` is false. It also stops early on a page whose every message id is already stored locally or tombstoned. Foreign-mail ids are never known, so the early stop only applies to pages whose ids are all minted messages. The app never tight-loops; a domain that receives a lot of foreign mail may warrant a stored seen-id set in a later version. The poll relies on the unique `resend_email_id` insert for idempotency.
 
-1. `poll.rs` calls `mail.rs` to list received emails through Hono.
+1. `poll.rs` calls `mail.rs` to list received emails through the API.
 2. `mail.rs` inspects every recipient in each message's `to` array, lowercased and trimmed, and keeps the message only if some recipient matches a minted account. When several recipients match different accounts, the account of the first matching recipient wins (first-match tie-break). Everything else is dropped silently. This is the foreign-mail rule, detailed in [DATA_MODEL.md](./DATA_MODEL.md). The receiving endpoints return domain-wide results; this local filter is what limits what each installation stores and shows.
 3. `mail.rs` skips ids that are already stored or tombstoned, and for each new message calls `GET /mail/receiving/{id}` once to fetch the body and headers. It inserts the message row and its attachment rows in one SQLite transaction, so a failure stores nothing for that message and it is retried on a later cycle. The unique `resend_email_id` keeps the retry idempotent. Missing optional fields are stored as `NULL`.
 4. `poll.rs` emits a `mail-refresh` event after the poll finishes.
@@ -138,9 +154,9 @@ Storage is SQLite via `rusqlite`, inside the Tauri process. `AppState` holds the
 
 The schema and the TypeScript types shared with the frontend are in [DATA_MODEL.md](./DATA_MODEL.md).
 
-## Hono service client
+## API client
 
-`hono.rs` is a thin `reqwest` client over the Hono service's REST API rather than the official `resend-rs` SDK or a direct Resend call: the client must read the raw HTTP status and error body to map each condition to the documented error code, and the origin is injectable so tests can point it at a local mock server. The client reads the service's `{ "error": { "code", "message" } }` body and surfaces only `message`. HTML bodies are sanitized with the `ammonia` crate before storage; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). The default origin is `https://www.nullinbox.fun`; the `HONO_ORIGIN` environment override replaces it when set and non-empty (see Configuration). Every request sends a `User-Agent` header and, except for login, `Authorization: Bearer <session-token>`.
+`hono.rs` is a thin `reqwest` client over the API's REST surface rather than the official `resend-rs` SDK or a direct Resend call: the client must read the raw HTTP status and error body to map each condition to the documented error code, and the base URL is injectable so tests can point it at a local mock server. The client reads the service's `{ "error": { "code", "message" } }` body and surfaces only `message`. HTML bodies are sanitized with the `ammonia` crate before storage; the exact allowlist is in [DATA_MODEL.md](./DATA_MODEL.md). The default API base is `https://mail.nullinbox.fun/api`; the `NULLINBOX_API_BASE` environment override replaces it when set and non-empty (see Configuration). Every request sends a `User-Agent` header and, except for login, `Authorization: Bearer <session-token>`.
 
 - Login: `POST /auth/login` with `{ username, password }`. Returns `{ token, expiresAt, domain }`; the client reads `token` and `domain`.
 - List received: `GET /mail/receiving?limit=100&after=<cursor>`, newest first, proxied from Resend. Responses use cursor pagination with `object`, `has_more`, and `data`; the next page passes `after=<last id>`. The client matches recipients case-insensitively client-side, because the service returns domain-wide results and minted addresses are stored lowercase.
@@ -158,18 +174,18 @@ The mail domain comes from the last successful login and is stored in the `confi
 | Condition | Error code |
 | --- | --- |
 | `to` empty or missing `@` on send (checked before any request) | `invalid_recipient` |
-| Hono 400 on send (malformed body, off-domain `from`, or a Resend non-auth 4xx) | `invalid_recipient` |
-| Hono 401 on send or login (missing, invalid, or expired session, or bad credentials) | `unauthorized` |
+| API 400 on send (malformed body, off-domain `from`, or a Resend non-auth 4xx) | `invalid_recipient` |
+| API 401 on send or login (missing, invalid, or expired session, or bad credentials) | `unauthorized` |
 | Send or poll with no stored session token | `unauthorized` |
-| Hono 429 on send or login | `rate_limited` |
-| Hono 502 on send (Resend rejected the request) | `server_error` |
-| Hono 5xx on login | `server_error` |
-| Hono 503 on send (Resend unreachable) | `network_error` |
+| API 429 on send or login | `rate_limited` |
+| API 502 on send (Resend rejected the request) | `server_error` |
+| API 5xx on login | `server_error` |
+| API 503 on send (Resend unreachable) | `network_error` |
 | Timeout or connection failure | `network_error` |
 | Unknown or deleted `account_id` on send | `account_not_found` |
 | Any other non-2xx status, or a malformed 2xx body | `unexpected_error` |
 
-The receiving path (`GET /mail/receiving`) does not return these codes to the user. It classifies a failure for the poll loop: a Hono 401 is an auth failure (`session_expired`), 408/429/5xx/transport failures are transient, and any other non-2xx is logged and skipped for the cycle. The classification lives in `resend.rs`.
+The receiving path (`GET /mail/receiving`) does not return these codes to the user. It classifies a failure for the poll loop: an API 401 is an auth failure (`session_expired`), 408/429/5xx/transport failures are transient, and any other non-2xx is logged and skipped for the cycle. The classification lives in `resend.rs`.
 
 ### Command error codes
 
@@ -194,7 +210,7 @@ The client deserializes responses with serde, ignores unknown fields, and turns 
 { "id": "e_123", "from": "sender@example.com", "to": ["jazz-hornet-42@example.com"], "cc": [], "bcc": [], "subject": "Hello", "created_at": "2026-12-06T10:00:00.000Z", "attachments": [{ "id": "att_1", "filename": "note.pdf", "content_type": "application/pdf", "content_disposition": "attachment", "content_id": null, "size": 12345 }] }
 ```
 
-`GET /mail/receiving/{id}` adds `text`, `html`, `message_id`, `headers`, `received_for`, and `authentication`. A Hono error response looks like:
+`GET /mail/receiving/{id}` adds `text`, `html`, `message_id`, `headers`, `received_for`, and `authentication`. An API error response looks like:
 
 ```json
 { "error": { "code": "unauthorized", "message": "Authentication required" } }
@@ -204,7 +220,7 @@ The client deserializes responses with serde, ignores unknown fields, and turns 
 
 The client stores two config keys in the SQLite `config` table: `domain` (the mail domain returned by the last successful login, used to mint local addresses) and `theme` (`system`, `light`, or `dark`). There is no API-key config and no environment override of the domain or theme. The domain is validated as a DNS name before it is stored.
 
-The Hono origin the client talks to defaults to `https://www.nullinbox.fun`. The `HONO_ORIGIN` environment variable overrides it when set and non-empty; a trailing slash is stripped. This is a development and test override, so a build can point at a local or staging service. A packaged production build carries the default origin and needs no environment.
+The API base the native client talks to defaults to `https://mail.nullinbox.fun/api`. The `NULLINBOX_API_BASE` environment variable overrides it when set and non-empty; a trailing slash is stripped. This is a development and test override, so a build can point at a local or staging service. A packaged production build carries the default base and needs no environment.
 
 The server's own configuration is separate and server-only; see [SERVER.md](./SERVER.md) and the server configuration table below.
 
@@ -213,53 +229,58 @@ The server's own configuration is separate and server-only; see [SERVER.md](./SE
 - No client-side Resend key. The client holds only a signed session token, and the token never reaches the webview.
 - No password storage. The password is used for the login request and then discarded.
 - No public client surface. The client exposes no HTTP endpoint to attack.
-- All Resend traffic runs server-side, from Hono. The client reaches only the Hono origin over HTTPS.
-- The token lives in the OS credential store, and a Hono 401 clears it and returns the app to login.
+- All Resend traffic runs server-side, from the API. Every client reaches only the API base over HTTPS.
+- The native token lives in the OS credential store, and an API 401 clears it and returns the app to login. The web token lives in an httpOnly cookie.
 
 ## Authenticated service
 
-The client above is built against the authenticated Hono service in `server/`. This section summarizes the service; see [SERVER.md](./SERVER.md) for its routes, configuration, provisioning, and deployment.
+Every client is built against the authenticated API in `server/`, mounted by the Next.js app in `apps/web`. This section summarizes the API; see [SERVER.md](./SERVER.md) for its routes, configuration, provisioning, and deployment.
 
 ### Components
 
 | Component | Responsibility |
 | --- | --- |
-| Desktop and Android clients | Authenticate the user, create local accounts, store local messages, and render mail. |
-| Hono on Vercel | Authenticate users and proxy Resend requests. |
+| Desktop, Android, and web clients | Authenticate the user, create local accounts, store local messages, and render mail. |
+| `@nullinbox/ui` | Render the shared React components in the native and web apps. |
+| Next.js on Vercel | Serve the web UI and mount the Hono app at `/api`. |
+| Hono app (`@nullinbox/server`) | Authenticate users and proxy Resend requests. |
 | Turso | Store manually provisioned users. |
-| Local SQLite | Store accounts, messages, attachments, read state, and deletion tombstones on each device. |
-| Resend | Send and receive mail through requests made only by Hono. |
+| Local SQLite | Store accounts, messages, attachments, read state, and deletion tombstones on each native device. |
+| IndexedDB | Store the same local state in each web browser. |
+| Resend | Send and receive mail through requests made only by the API. |
 
-Hono has no account registry and no message store. Every device keeps its own account addresses and mail state.
+The API has no account registry and no message store. Every device and browser keeps its own account addresses and mail state.
 
 ### Authentication flow
 
 1. The client sends a username and password to `POST /auth/login` over HTTPS.
-2. Hono verifies the stored password hash and returns an expiring signed session token and the configured mail domain.
+2. The API verifies the stored password hash and returns an expiring signed session token and the configured mail domain.
 3. The client stores the token in the platform session store. It stores the non-secret domain in local config and never stores the password.
 4. The client sends the token as `Authorization: Bearer <session-token>` on later requests.
-5. Hono verifies the token signature and expiry, then checks that the token's user still exists in Turso.
+5. The API verifies the token signature and expiry, then checks that the token's user still exists in Turso.
 
 Turso has no session table. Logout discards the token on the client. A stolen token remains usable until it expires unless an administrator deletes the user or rotates the signing secret. There is no per-session revocation.
 
 ### HTTP API
 
+The Next.js app serves these routes under `/api`. The native client uses the base `https://mail.nullinbox.fun/api`. The web client uses its own origin and the cookie session.
+
 | Endpoint | Behavior |
 | --- | --- |
-| `POST /auth/login` | Verify a username and password, then return a signed session token, expiry, and mail domain. |
-| `GET /mail/receiving` | Proxy one cursor-paginated page of received mail from Resend. |
-| `GET /mail/receiving/:id` | Proxy one received message from Resend. |
-| `POST /mail/send` | Validate the addresses and body, then send through Resend. |
+| `POST /api/auth/login` | Verify a username and password, then return a signed session token, expiry, and mail domain. |
+| `GET /api/mail/receiving` | Proxy one cursor-paginated page of received mail from Resend. |
+| `GET /api/mail/receiving/:id` | Proxy one received message from Resend. |
+| `POST /api/mail/send` | Validate the addresses and body, then send through Resend. |
 
 The receiving endpoints return domain-wide results to every authenticated user. Each client applies its existing local account filter before storing and displaying messages.
 
-The send endpoint accepts `from`, `to`, `subject`, `html`, and optional `text`. Hono parses `from` and requires its domain to equal `DOMAIN`. Any authenticated user can send from any address on that domain. Hono does not accept a user ID or local account ID.
+The send endpoint accepts `from`, `to`, `subject`, `html`, and optional `text`. The API parses `from` and requires its domain to equal `DOMAIN`. Any authenticated user can send from any address on that domain. The API does not accept a user ID or local account ID.
 
 ### Client integration
 
-Local account creation, message storage, and the polling lifecycle live in the client. Login supplies the non-secret mail domain that local account minting requires. The network adapter talks to the authenticated Hono endpoints rather than to Resend. Account creation and deletion remain local operations and do not call Hono.
+Local account creation, message storage, and the polling lifecycle live in each client. Login supplies the non-secret mail domain that local account minting requires. The network adapter talks to the authenticated API rather than to Resend. Account creation and deletion remain local operations and do not call the API.
 
-The client binary contains the public Hono origin. It contains no Resend key, Turso credential, session-signing secret, shared application token, or generated build code.
+The native client binary contains the public API base. The web bundle contains no secret. Neither contains a Resend key, Turso credential, session-signing secret, shared application token, or generated build code.
 
 ### Server configuration
 
@@ -268,11 +289,11 @@ Set these variables in the Vercel project environment:
 | Variable | Purpose |
 | --- | --- |
 | `DOMAIN` | Mail domain accepted for sending and receiving. |
-| `RESEND_KEY` | Full-access Resend key used by Hono for sending and receiving. |
+| `RESEND_KEY` | Full-access Resend key used by the API for sending and receiving. |
 | `SESSION_SECRET` | Secret used to sign and verify stateless session tokens. |
 | `SESSION_TTL_SECONDS` | Optional. Session lifetime. Defaults to 43200. |
 | `TURSO_URL` | URL of the shared Turso database. |
-| `TURSO_TOKEN` | Auth token used by Hono to access Turso. |
+| `TURSO_TOKEN` | Auth token used by the API to access Turso. |
 
 These variables are server-only. They must not use public environment-variable prefixes or appear in client configuration.
 
@@ -284,12 +305,12 @@ These variables are server-only. They must not use public environment-variable p
 - Rate-limit login attempts.
 - Verify the session signature and expiry on every request.
 - Check that the session user still exists in Turso on every request.
-- Validate the `from` domain and all request bodies at the Hono boundary.
+- Validate the `from` domain and all request bodies at the API boundary.
 - Treat every authenticated user as trusted with domain-wide mail access.
 
 CORS, user-agent checks, custom headers, and embedded build codes are not authorization mechanisms. A client code transmitted with each request would be extractable and replayable. The design therefore uses expiring signed sessions instead.
 
-This service authenticates users but does not isolate their mail. Without account assignments, Hono cannot determine which addresses belong to a user. Local filtering controls what each installation displays. It does not prevent an authenticated user from calling the API for other domain-wide mail.
+This service authenticates users but does not isolate their mail. Without account assignments, the API cannot determine which addresses belong to a user. Local filtering controls what each installation displays. It does not prevent an authenticated user from calling the API for other domain-wide mail.
 
 ### Persistence limits
 
