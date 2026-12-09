@@ -37,11 +37,12 @@ export class FakeUserStore implements UserStore {
   private nextId = 1;
   pingError: Error | null = null;
 
-  seed(username: string, passwordHash: string): UserRow {
+  seed(username: string, passwordHash: string, isAdmin = false): UserRow {
     const row: UserRow = {
       id: this.nextId++,
       username,
       passwordHash,
+      isAdmin,
       createdAt: "2026-01-01T00:00:00.000Z",
     };
     this.byId.set(row.id, row);
@@ -70,13 +71,40 @@ export class FakeUserStore implements UserStore {
     return null;
   }
 
-  async createUser(username: string, passwordHash: string): Promise<UserRow> {
+  async listUsers(): Promise<UserRow[]> {
+    return [...this.byId.values()].sort((a, b) => a.id - b.id);
+  }
+
+  async createUser(
+    username: string,
+    passwordHash: string,
+    isAdmin: boolean,
+  ): Promise<UserRow> {
     const existing = await this.getUserByUsername(username);
     if (existing !== null) {
       existing.passwordHash = passwordHash;
+      existing.isAdmin = existing.isAdmin || isAdmin;
       return existing;
     }
-    return this.seed(username, passwordHash);
+    return this.seed(username, passwordHash, isAdmin);
+  }
+
+  async setAdmin(id: number, isAdmin: boolean): Promise<UserRow | null> {
+    const row = this.byId.get(id);
+    if (row === undefined) {
+      return null;
+    }
+    row.isAdmin = isAdmin;
+    return row;
+  }
+
+  async setPassword(id: number, passwordHash: string): Promise<boolean> {
+    const row = this.byId.get(id);
+    if (row === undefined) {
+      return false;
+    }
+    row.passwordHash = passwordHash;
+    return true;
   }
 
   async deleteUser(username: string): Promise<boolean> {
@@ -86,6 +114,10 @@ export class FakeUserStore implements UserStore {
     }
     this.byId.delete(row.id);
     return true;
+  }
+
+  async deleteUserById(id: number): Promise<boolean> {
+    return this.byId.delete(id);
   }
 }
 

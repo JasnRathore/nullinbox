@@ -2,14 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import { listen } from "@tauri-apps/api/event";
 
+import { AdminPanel } from "@/components/admin-panel";
 import { LoginScreen } from "@/components/login-screen";
 import { MailView } from "@/components/layout/mail-view";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
-import { mail } from "@/lib/icons";
+import { mail, users } from "@/lib/icons";
 import {
   getAuthStatus,
   logout,
+  refreshAuthStatus,
   type AuthStatus,
   type PollAuthErrorPayload,
 } from "@/lib/tauri";
@@ -23,6 +25,8 @@ function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminNotice, setAdminNotice] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     getAuthStatus()
@@ -37,8 +41,29 @@ function App() {
   // by both the poll's expired-session event and a send rejected with
   // `unauthorized`.
   const handleSessionExpired = useCallback(() => {
-    setStatus({ authenticated: false, domain: null });
+    setAdminOpen(false);
+    setAdminNotice(null);
+    setStatus({ authenticated: false, domain: null, isAdmin: false });
   }, []);
+
+  // The server rejected an admin call with `forbidden`: the signed-in user is
+  // no longer an admin. Show a notice and refresh the auth status so admin mode
+  // hides. The backend also clears the stored flag on `forbidden`, so the local
+  // refresh is authoritative even if `me` cannot be reached.
+  const handleForbidden = useCallback(() => {
+    setAdminOpen(false);
+    setAdminNotice(
+      "You no longer have admin access. Admin mode is hidden until an admin grants it again.",
+    );
+    refreshAuthStatus()
+      .then(setStatus)
+      .catch(() => refresh());
+  }, [refresh]);
+
+  // Admin mode is only valid while the signed-in user is an admin.
+  useEffect(() => {
+    if (!status?.isAdmin) setAdminOpen(false);
+  }, [status?.isAdmin]);
 
   useEffect(() => {
     refresh();
@@ -69,7 +94,9 @@ function App() {
     setError(null);
     try {
       await logout();
-      setStatus({ authenticated: false, domain: null });
+      setAdminOpen(false);
+      setAdminNotice(null);
+      setStatus({ authenticated: false, domain: null, isAdmin: false });
     } catch (err) {
       setError(String((err as { message?: string })?.message ?? err));
     } finally {
@@ -85,6 +112,17 @@ function App() {
           nullinbox
         </div>
         <div className="flex items-center gap-2">
+          {status?.authenticated && status.isAdmin ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setAdminOpen(true)}
+            >
+              <Icon icon={users} className="size-4" />
+              Admin
+            </Button>
+          ) : null}
           {status?.authenticated ? (
             <Button
               type="button"
@@ -99,6 +137,23 @@ function App() {
           <ThemeToggle />
         </div>
       </header>
+      {adminNotice ? (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 border-b bg-destructive/10 px-4 py-2 text-sm text-destructive"
+        >
+          <span>{adminNotice}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-destructive"
+            onClick={() => setAdminNotice(null)}
+          >
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
       <main className="min-h-0 flex-1">
         {error ? (
           <Centered className="text-destructive">{error}</Centered>
@@ -110,6 +165,14 @@ function App() {
           <LoginScreen onAuthenticated={refresh} />
         )}
       </main>
+      {status?.authenticated && status.isAdmin ? (
+        <AdminPanel
+          open={adminOpen}
+          onClose={() => setAdminOpen(false)}
+          onForbidden={handleForbidden}
+          onSessionExpired={handleSessionExpired}
+        />
+      ) : null}
     </div>
   );
 }

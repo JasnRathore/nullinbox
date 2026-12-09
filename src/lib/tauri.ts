@@ -16,6 +16,8 @@ export interface CmdError {
 export interface AuthStatus {
   authenticated: boolean;
   domain: string | null;
+  /** Whether the signed-in user is an admin; gates admin mode. */
+  isAdmin: boolean;
 }
 
 export type Theme = "system" | "light" | "dark";
@@ -78,6 +80,14 @@ export interface PollAuthErrorPayload {
 /** The payload of a successful `send_email`: the Hono/Resend message id. */
 export interface SendReceipt {
   id: string;
+}
+
+/** One user row from the admin endpoints. */
+export interface AdminUser {
+  id: number;
+  username: string;
+  isAdmin: boolean;
+  createdAt: string;
 }
 
 /** Whether a session is active, and the effective mail domain. */
@@ -161,4 +171,46 @@ export function sendEmail(
   text?: string,
 ): Promise<SendReceipt> {
   return invoke<SendReceipt>("send_email", { accountId, to, subject, html, text });
+}
+
+/**
+ * Re-read the signed-in user from the service and persist the admin flag.
+ * Resolves to the fresh auth status, so the shell can hide admin mode when the
+ * service reports the user is no longer an admin. Rejects `unauthorized` when
+ * the session has expired.
+ */
+export function refreshAuthStatus(): Promise<AuthStatus> {
+  return invoke<AuthStatus>("refresh_auth_status");
+}
+
+/**
+ * List every user, for the admin panel. Requires an admin session; a session
+ * that is not admin rejects with `forbidden`.
+ */
+export function adminListUsers(): Promise<AdminUser[]> {
+  return invoke<AdminUser[]>("admin_list_users");
+}
+
+/** Create a user with a password and optional admin flag. Rejects `username_taken`. */
+export function adminCreateUser(
+  username: string,
+  password: string,
+  isAdmin: boolean,
+): Promise<AdminUser> {
+  return invoke<AdminUser>("admin_create_user", { username, password, isAdmin });
+}
+
+/** Grant or revoke admin for a user. Rejects `cannot_demote_self` for the admin's own row. */
+export function adminSetAdmin(id: number, isAdmin: boolean): Promise<AdminUser> {
+  return invoke<AdminUser>("admin_set_admin", { id, isAdmin });
+}
+
+/** Reset a user's password. Rejects `user_not_found` for an unknown id. */
+export function adminResetPassword(id: number, password: string): Promise<void> {
+  return invoke<void>("admin_reset_password", { id, password });
+}
+
+/** Permanently delete a user. Rejects `cannot_delete_self` for the admin's own row. */
+export function adminDeleteUser(id: number): Promise<void> {
+  return invoke<void>("admin_delete_user", { id });
 }

@@ -18,6 +18,7 @@ use tauri::{AppHandle, Manager, State};
 use accounts::Account;
 use config::{AuthStatus, Settings};
 use error::CmdError;
+use hono::AdminUser;
 use state::AppState;
 
 #[tauri::command]
@@ -26,8 +27,8 @@ fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
 }
 
 /// Log in against Hono, persist the returned session token, store the login
-/// domain, and start a poll. Returns the new auth status; the password is
-/// never stored. See docs/ARCHITECTURE.md, "Authentication flow".
+/// domain and admin flag, and start a poll. Returns the new auth status; the
+/// password is never stored. See docs/ARCHITECTURE.md, "Authentication flow".
 #[tauri::command]
 async fn login(
     state: State<'_, AppState>,
@@ -38,7 +39,7 @@ async fn login(
     let response =
         hono::login(&state.http, &state.hono_origin, &username, &password).await?;
     state.set_session(response.token)?;
-    config::set_domain(state.inner(), response.domain)?;
+    config::set_login(state.inner(), response.domain, response.is_admin)?;
     state.resume_polling();
     poll::poll_now(state.inner(), &app);
     config::auth_status(state.inner())
@@ -110,6 +111,93 @@ async fn send_email(
     send::send_email(state.inner(), account_id, to, subject, html, text).await
 }
 
+/// The session token and Hono origin, for a command that needs both. A missing
+/// session is `unauthorized`, matching the other authenticated commands.
+fn session_context(state: &AppState) -> Result<(String, String), CmdError> {
+    let token = state
+        .token()
+        .ok_or_else(|| CmdError::unauthorized("no active session"))?;
+    Ok((token, state.hono_origin.clone()))
+}
+
+/// A `forbidden` from an admin endpoint means the signed-in user is not (or is
+/// no longer) an admin. Drop the stored flag so the next `get_auth_status`
+/// hides admin mode, then return the error unchanged.
+fn finish_admin<T>(state: &AppState, result: Result<T, CmdError>) -> Result<T, CmdError> {
+    if let Err(error) = &result {
+        if error.code == "forbidden" {
+            if let Err(reset) = config::set_admin(state, false) {
+                eprintln!("nullinbox: clear admin flag failed: {}", reset.message);
+            }
+        }
+    }
+    result
+}
+
+/// `GET /admin/users`: every user, for the admin panel.
+#[tauri::command]
+async fn admin_list_users(state: State<'_, AppState>) -> Result<Vec<AdminUser>, CmdError> {
+    let (token, origin) = session_context(state.inner())?;
+    let result = hono::admin_list_users(&state.http, &origin, &token).await;
+    finish_admin(state.inner(), result)
+}
+
+/// `POST /admin/users`: create a user with a password and optional admin flag.
+#[tauri::command]
+async fn admin_create_user(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    is_admin: bool,
+) -> Result<AdminUser, CmdError> {
+    let (token, origin) = session_context(state.inner())?;
+    let result =
+        hono::admin_create_user(&state.http, &origin, &token, &username, &password, is_admin).await;
+    finish_admin(state.inner(), result)
+}
+
+/// `PATCH /admin/users/:id`: grant or revoke admin.
+#[tauri::command]
+async fn admin_set_admin(
+    state: State<'_, AppState>,
+    id: i64,
+    is_admin: bool,
+) -> Result<AdminUser, CmdError> {
+    let (token, origin) = session_context(state.inner())?;
+    let result = hono::admin_set_admin(&state.http, &origin, &token, id, is_admin).await;
+    finish_admin(state.inner(), result)
+}
+
+/// `POST /admin/users/:id/password`: reset a user's password.
+#[tauri::command]
+async fn admin_reset_password(
+    state: State<'_, AppState>,
+    id: i64,
+    password: String,
+) -> Result<(), CmdError> {
+    let (token, origin) = session_context(state.inner())?;
+    let result = hono::admin_reset_password(&state.http, &origin, &token, id, &password).await;
+    finish_admin(state.inner(), result)
+}
+
+/// `DELETE /admin/users/:id`: permanently delete a user.
+#[tauri::command]
+async fn admin_delete_user(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    let (token, origin) = session_context(state.inner())?;
+    let result = hono::admin_delete_user(&state.http, &origin, &token, id).await;
+    finish_admin(state.inner(), result)
+}
+
+/// `GET /auth/me`: re-read the signed-in user and persist the admin flag, so the
+/// shell's admin mode reflects the server's current truth.
+#[tauri::command]
+async fn refresh_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
+    let (token, origin) = session_context(state.inner())?;
+    let me = hono::me(&state.http, &origin, &token).await?;
+    config::set_admin(state.inner(), me.is_admin)?;
+    config::auth_status(state.inner())
+}
+
 #[tauri::command]
 fn poll_now(state: State<'_, AppState>, app: AppHandle) -> Result<(), CmdError> {
     poll::poll_now(state.inner(), &app);
@@ -156,6 +244,12 @@ pub fn run() {
             mark_read,
             delete_message,
             send_email,
+            admin_list_users,
+            admin_create_user,
+            admin_set_admin,
+            admin_reset_password,
+            admin_delete_user,
+            refresh_auth_status,
             poll_now
         ])
         .run(tauri::generate_context!())

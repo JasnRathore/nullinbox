@@ -107,6 +107,7 @@ mod tests {
         let config = Config {
             stored_domain: Some("example.com".to_string()),
             theme: Theme::System,
+            is_admin: false,
         };
         let state = AppState::with_hono_origin(conn, config, origin.to_string());
         state.set_session("test-session".to_string()).unwrap();

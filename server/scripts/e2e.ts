@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   const password = randomBytes(18).toString("base64url");
 
   await deps.users.ensureSchema();
-  await deps.users.createUser(username, await hashPassword(password));
+  await deps.users.createUser(username, await hashPassword(password), false);
   console.log(`provisioned throwaway user ${username} in Turso`);
 
   const app = createApp(() => deps);

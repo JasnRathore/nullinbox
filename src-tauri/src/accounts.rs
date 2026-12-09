@@ -209,6 +209,7 @@ mod tests {
         let config = Config {
             stored_domain: Some(domain.into()),
             theme: Theme::System,
+            is_admin: false,
         };
         AppState::new(conn, config)
     }

@@ -28,6 +28,7 @@ export interface UserRow {
   id: number;
   username: string;
   passwordHash: string;
+  isAdmin: boolean;
   createdAt: string;
 }
 
@@ -37,8 +38,16 @@ export interface UserStore {
   ensureSchema(): Promise<void>;
   getUserById(id: number): Promise<UserRow | null>;
   getUserByUsername(username: string): Promise<UserRow | null>;
-  createUser(username: string, passwordHash: string): Promise<UserRow>;
+  listUsers(): Promise<UserRow[]>;
+  createUser(
+    username: string,
+    passwordHash: string,
+    isAdmin: boolean,
+  ): Promise<UserRow>;
+  setAdmin(id: number, isAdmin: boolean): Promise<UserRow | null>;
+  setPassword(id: number, passwordHash: string): Promise<boolean>;
   deleteUser(username: string): Promise<boolean>;
+  deleteUserById(id: number): Promise<boolean>;
 }
 
 export interface SendInput {

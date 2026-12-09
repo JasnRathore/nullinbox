@@ -22,11 +22,15 @@ function usage(): void {
   console.error(
     [
       "Usage:",
-      "  npm run provision-user -- --username <name>            create or rotate a user",
-      "  npm run provision-user -- --username <name> --delete   delete a user",
+      "  npm run provision-user -- --username <name>              create or rotate a user",
+      "  npm run provision-user -- --username <name> --admin      ... and grant admin",
+      "  npm run provision-user -- --username <name> --promote    grant admin, no password",
+      "  npm run provision-user -- --username <name> --demote     revoke admin, no password",
+      "  npm run provision-user -- --username <name> --delete     delete a user",
       "",
       "The password is read from PROVISION_PASSWORD, or --password, or piped stdin.",
-      "It is never printed.",
+      "It is never printed. --promote and --demote change only the admin flag and",
+      "need no password. Use --admin on the first account to bootstrap an admin.",
     ].join("\n"),
   );
 }
@@ -77,6 +81,23 @@ async function main(): Promise<void> {
     return;
   }
 
+  const promote = hasFlag("promote");
+  const demote = hasFlag("demote");
+  if (promote || demote) {
+    if (promote && demote) {
+      console.error("Choose one of --promote or --demote, not both.");
+      process.exit(1);
+    }
+    const existing = await users.getUserByUsername(username);
+    if (existing === null) {
+      console.error(`No such user: ${username}. Create the user before changing admin access.`);
+      process.exit(1);
+    }
+    await users.setAdmin(existing.id, promote);
+    console.log(redactSecrets(`${promote ? "promoted" : "demoted"} user: ${username}`, secrets));
+    return;
+  }
+
   const password = await resolvePassword();
   if (password === undefined || password === "") {
     console.error("No password supplied. Set PROVISION_PASSWORD, pass --password, or pipe one on stdin.");
@@ -88,8 +109,8 @@ async function main(): Promise<void> {
   }
 
   const hash = await hashPassword(password);
-  await users.createUser(username, hash);
-  console.log(redactSecrets(`provisioned user: ${username}`, secrets));
+  const user = await users.createUser(username, hash, hasFlag("admin"));
+  console.log(redactSecrets(`provisioned user: ${username}${user.isAdmin ? " (admin)" : ""}`, secrets));
 }
 
 main().catch((error: unknown) => {

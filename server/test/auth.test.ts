@@ -194,7 +194,7 @@ describe("authentication middleware on /mail/*", () => {
   it("keeps a token valid across a password change until it expires", async () => {
     const { deps, users } = await seededDeps();
     const token = await tokenFor(deps);
-    await users.createUser("alice", await hashPassword("a-brand-new-password"));
+    await users.createUser("alice", await hashPassword("a-brand-new-password"), false);
     const response = await appWith(deps).request("/mail/receiving", {
       headers: { authorization: `Bearer ${token}` },
     });

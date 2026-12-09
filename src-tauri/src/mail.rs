@@ -785,6 +785,7 @@ mod tests {
         let config = Config {
             stored_domain: Some("example.com".into()),
             theme: Theme::System,
+            is_admin: false,
         };
         let state = AppState::with_hono_origin(conn, config, base_url.to_string());
         state.set_session("test-session".to_string()).unwrap();

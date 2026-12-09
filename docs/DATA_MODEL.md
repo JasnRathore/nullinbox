@@ -193,6 +193,7 @@ CREATE TABLE users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   username      TEXT NOT NULL COLLATE NOCASE UNIQUE,
   password_hash TEXT NOT NULL,
+  is_admin      INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 ```
@@ -202,9 +203,13 @@ deleted id, so a deleted user's token could resolve to a later user that reused
 the id. `AUTOINCREMENT` never reuses an id, so deleting a user blocks that
 user's token for good.
 
+`is_admin` is 0 or 1. The provisioning script adds it idempotently to a table
+created before the admin flag existed; existing rows default to 0.
+
 ### Authentication rules
 
 - An administrator inserts rows into `users`. Hono exposes no public operation that creates a user.
+- `is_admin = 1` grants the admin routes. Hono reads `is_admin` from Turso on every request and never trusts it from the token, so revoking it takes effect on the user's next request.
 - `password_hash` contains an Argon2id or bcrypt hash, never a plaintext password.
 - Hono signs an expiring session token after verifying the password. The token contains the user ID and expiry, not the password or password hash.
 - Hono verifies the token signature and expiry on every request. It also checks that the user ID still exists in `users`.

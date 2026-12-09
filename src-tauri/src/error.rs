@@ -50,6 +50,25 @@ impl CmdError {
         Self::new("message_not_found", message)
     }
 
+    // The admin error codes. See docs/SERVER.md for the service contract each
+    // one covers.
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new("forbidden", message)
+    }
+
+    pub fn user_not_found(message: impl Into<String>) -> Self {
+        Self::new("user_not_found", message)
+    }
+
+    pub fn username_taken(message: impl Into<String>) -> Self {
+        Self::new("username_taken", message)
+    }
+
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new("invalid_request", message)
+    }
+
     // The send error codes. See docs/ARCHITECTURE.md, "Send and request error
     // mapping", for the exact condition each one covers.
 

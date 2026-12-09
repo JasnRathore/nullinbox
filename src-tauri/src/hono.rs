@@ -37,11 +37,14 @@ struct LoginRequest<'a> {
 }
 
 /// The `POST /auth/login` success body. `expiresAt` is not used by the client;
-/// unknown fields are ignored.
+/// unknown fields are ignored. `isAdmin` is defaulted so a response from a
+/// server that predates admin support still logs in.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LoginResponse {
     pub token: String,
     pub domain: String,
+    #[serde(rename = "isAdmin", default)]
+    pub is_admin: bool,
 }
 
 /// `POST /auth/login`. Returns the signed session token and mail domain, or a
@@ -215,6 +218,255 @@ pub async fn send(
     }
 }
 
+/// The `GET /auth/me` success body: the signed-in user's identity and admin
+/// flag. The shell only persists `is_admin`, but the full contract is parsed so
+/// the shape matches docs/SERVER.md.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeResponse {
+    pub id: i64,
+    pub username: String,
+    pub is_admin: bool,
+}
+
+/// One row from the admin user endpoints. Serializes camelCase so the Tauri
+/// command returns the same shape the frontend `AdminUser` type expects.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUser {
+    pub id: i64,
+    pub username: String,
+    pub is_admin: bool,
+    pub created_at: String,
+}
+
+/// The `GET /admin/users` success body.
+#[derive(Debug, Deserialize)]
+struct UsersResponse {
+    users: Vec<AdminUser>,
+}
+
+/// The `POST /admin/users` request body.
+#[derive(Debug, Serialize)]
+struct CreateUserRequest<'a> {
+    username: &'a str,
+    password: &'a str,
+    #[serde(rename = "isAdmin")]
+    is_admin: bool,
+}
+
+/// The `PATCH /admin/users/:id` request body.
+#[derive(Debug, Serialize)]
+struct SetAdminRequest {
+    #[serde(rename = "isAdmin")]
+    is_admin: bool,
+}
+
+/// The `POST /admin/users/:id/password` request body.
+#[derive(Debug, Serialize)]
+struct ResetPasswordRequest<'a> {
+    password: &'a str,
+}
+
+/// `GET /auth/me`: the signed-in user's id, username, and admin flag. A missing
+/// or expired session maps to `unauthorized`.
+pub async fn me(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+) -> Result<MeResponse, CmdError> {
+    let url = format!("{}/auth/me", origin.trim_end_matches('/'));
+
+    let response = http
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| CmdError::network_error(format!("me request failed: {e}")))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| CmdError::network_error(format!("me response failed: {e}")))?;
+
+    if (200..300).contains(&status) {
+        serde_json::from_str::<MeResponse>(&body)
+            .map_err(|e| CmdError::unexpected_error(format!("malformed me response: {e}")))
+    } else {
+        Err(map_admin_status(status, &body))
+    }
+}
+
+/// `GET /admin/users`: every user, for the admin panel.
+pub async fn admin_list_users(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+) -> Result<Vec<AdminUser>, CmdError> {
+    let url = format!("{}/admin/users", origin.trim_end_matches('/'));
+
+    let response = http
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin list request failed: {e}")))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin list response failed: {e}")))?;
+
+    if (200..300).contains(&status) {
+        serde_json::from_str::<UsersResponse>(&body)
+            .map(|parsed| parsed.users)
+            .map_err(|e| CmdError::unexpected_error(format!("malformed admin list response: {e}")))
+    } else {
+        Err(map_admin_status(status, &body))
+    }
+}
+
+/// `POST /admin/users`: create a user with a password and optional admin flag.
+pub async fn admin_create_user(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    username: &str,
+    password: &str,
+    is_admin: bool,
+) -> Result<AdminUser, CmdError> {
+    let url = format!("{}/admin/users", origin.trim_end_matches('/'));
+
+    let response = http
+        .post(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .json(&CreateUserRequest {
+            username,
+            password,
+            is_admin,
+        })
+        .send()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin create request failed: {e}")))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin create response failed: {e}")))?;
+
+    if (200..300).contains(&status) {
+        serde_json::from_str::<AdminUser>(&body)
+            .map_err(|e| CmdError::unexpected_error(format!("malformed admin create response: {e}")))
+    } else {
+        Err(map_admin_status(status, &body))
+    }
+}
+
+/// `PATCH /admin/users/:id`: grant or revoke admin.
+pub async fn admin_set_admin(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    id: i64,
+    is_admin: bool,
+) -> Result<AdminUser, CmdError> {
+    let url = format!("{}/admin/users/{id}", origin.trim_end_matches('/'));
+
+    let response = http
+        .patch(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .json(&SetAdminRequest { is_admin })
+        .send()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin set-admin request failed: {e}")))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin set-admin response failed: {e}")))?;
+
+    if (200..300).contains(&status) {
+        serde_json::from_str::<AdminUser>(&body)
+            .map_err(|e| CmdError::unexpected_error(format!("malformed set-admin response: {e}")))
+    } else {
+        Err(map_admin_status(status, &body))
+    }
+}
+
+/// `POST /admin/users/:id/password`: reset a user's password. Returns no body.
+pub async fn admin_reset_password(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    id: i64,
+    password: &str,
+) -> Result<(), CmdError> {
+    let url = format!(
+        "{}/admin/users/{id}/password",
+        origin.trim_end_matches('/')
+    );
+
+    let response = http
+        .post(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .json(&ResetPasswordRequest { password })
+        .send()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin reset request failed: {e}")))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin reset response failed: {e}")))?;
+
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(map_admin_status(status, &body))
+    }
+}
+
+/// `DELETE /admin/users/:id`: permanently delete a user. Returns no body.
+pub async fn admin_delete_user(
+    http: &reqwest::Client,
+    origin: &str,
+    token: &str,
+    id: i64,
+) -> Result<(), CmdError> {
+    let url = format!("{}/admin/users/{id}", origin.trim_end_matches('/'));
+
+    let response = http
+        .delete(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin delete request failed: {e}")))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| CmdError::network_error(format!("admin delete response failed: {e}")))?;
+
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(map_admin_status(status, &body))
+    }
+}
+
 /// The Hono error body: `{ "error": { "code": string, "message": string } }`.
 /// Only `message` is surfaced; the code is ignored.
 #[derive(Debug, Deserialize)]
@@ -251,6 +503,23 @@ fn map_send_status(status: u16, body: &str) -> CmdError {
         429 => CmdError::rate_limited(describe(status, detail.as_deref())),
         502 => CmdError::server_error(describe(status, detail.as_deref())),
         503 => CmdError::network_error(describe(status, detail.as_deref())),
+        _ => CmdError::unexpected_error(describe(status, detail.as_deref())),
+    }
+}
+
+/// Map a non-2xx me/admin response to the documented admin codes. A 403 means
+/// the signed-in user is not (or is no longer) an admin; a 400 covers
+/// `invalid_request`, `cannot_demote_self`, and `cannot_delete_self`, which the
+/// server reports with the same status.
+fn map_admin_status(status: u16, body: &str) -> CmdError {
+    let detail = server_message(body);
+    match status {
+        400 => CmdError::invalid_request(describe(status, detail.as_deref())),
+        401 => CmdError::unauthorized(describe(status, detail.as_deref())),
+        403 => CmdError::forbidden(describe(status, detail.as_deref())),
+        404 => CmdError::user_not_found(describe(status, detail.as_deref())),
+        409 => CmdError::username_taken(describe(status, detail.as_deref())),
+        500..=599 => CmdError::server_error(describe(status, detail.as_deref())),
         _ => CmdError::unexpected_error(describe(status, detail.as_deref())),
     }
 }
@@ -307,10 +576,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_success_returns_the_token_and_domain() {
+    async fn login_success_returns_the_token_domain_and_admin_flag() {
         let server = MockServer::start(
             200,
-            r#"{"token":"signed.jwt.token","expiresAt":"2026-12-06T20:00:00.000Z","domain":"example.com"}"#,
+            r#"{"token":"signed.jwt.token","expiresAt":"2026-12-06T20:00:00.000Z","domain":"example.com","isAdmin":true}"#,
             None,
         );
         let http = client(Duration::from_secs(5));
@@ -319,10 +588,25 @@ mod tests {
 
         assert_eq!(response.token, "signed.jwt.token");
         assert_eq!(response.domain, "example.com");
+        assert!(response.is_admin);
         let request = server.last_request().to_lowercase();
         assert!(request.starts_with("post /auth/login"), "was: {request}");
         assert!(request.contains("user-agent:"));
         assert!(request.contains("alice"), "the username is sent");
+    }
+
+    #[tokio::test]
+    async fn login_without_an_admin_flag_defaults_to_not_admin() {
+        let server = MockServer::start(
+            200,
+            r#"{"token":"t","expiresAt":"2026-12-06T20:00:00.000Z","domain":"example.com"}"#,
+            None,
+        );
+        let http = client(Duration::from_secs(5));
+
+        let response = login_to(&server, &http).await.unwrap();
+
+        assert!(!response.is_admin, "an older login response is not admin");
     }
 
     #[tokio::test]
@@ -549,6 +833,186 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.code, "network_error");
+    }
+
+    fn admin_user_json(id: i64, username: &str, is_admin: bool) -> String {
+        format!(
+            r#"{{"id":{id},"username":"{username}","isAdmin":{is_admin},"createdAt":"2026-12-06T10:00:00.000Z"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn me_reads_the_user_and_sends_the_bearer_token() {
+        let server = MockServer::start(
+            200,
+            r#"{"id":7,"username":"alice","isAdmin":true}"#,
+            None,
+        );
+        let http = client(Duration::from_secs(5));
+
+        let response = me(&http, server.base_url(), "session-token").await.unwrap();
+
+        assert_eq!(response.id, 7);
+        assert_eq!(response.username, "alice");
+        assert!(response.is_admin);
+        let request = server.last_request();
+        assert!(request.starts_with("GET /auth/me"), "was: {request}");
+        assert!(
+            request.to_lowercase().contains("authorization: bearer session-token"),
+            "was: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_list_users_parses_the_envelope_and_sends_the_bearer_token() {
+        let body = format!(
+            r#"{{"users":[{},{}]}}"#,
+            admin_user_json(1, "alice", true),
+            admin_user_json(2, "bob", false),
+        );
+        let server = MockServer::start(200, &body, None);
+        let http = client(Duration::from_secs(5));
+
+        let users = admin_list_users(&http, server.base_url(), "session-token")
+            .await
+            .unwrap();
+
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, 1);
+        assert_eq!(users[0].username, "alice");
+        assert!(users[0].is_admin);
+        assert_eq!(users[0].created_at, "2026-12-06T10:00:00.000Z");
+        assert!(!users[1].is_admin);
+        let request = server.last_request();
+        assert!(request.starts_with("GET /admin/users"), "was: {request}");
+        assert!(
+            request.to_lowercase().contains("authorization: bearer session-token"),
+            "was: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_create_user_posts_the_body_and_parses_the_created_user() {
+        let server = MockServer::start(201, &admin_user_json(3, "carol", true), None);
+        let http = client(Duration::from_secs(5));
+
+        let created = admin_create_user(
+            &http,
+            server.base_url(),
+            "session-token",
+            "carol",
+            "hunter2",
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(created.id, 3);
+        assert_eq!(created.username, "carol");
+        assert!(created.is_admin);
+        let request = server.last_request();
+        assert!(request.starts_with("POST /admin/users"), "was: {request}");
+        assert!(request.contains("carol"), "the username is sent");
+        assert!(request.contains("hunter2"), "the password is sent");
+        assert!(request.contains("isAdmin"), "the admin flag is sent");
+        assert!(request.to_lowercase().contains("authorization: bearer session-token"));
+    }
+
+    #[tokio::test]
+    async fn admin_set_admin_patches_the_target_and_the_flag() {
+        let server = MockServer::start(200, &admin_user_json(2, "bob", true), None);
+        let http = client(Duration::from_secs(5));
+
+        let updated = admin_set_admin(&http, server.base_url(), "session-token", 2, true)
+            .await
+            .unwrap();
+
+        assert_eq!(updated.id, 2);
+        assert!(updated.is_admin);
+        let request = server.last_request();
+        assert!(request.starts_with("PATCH /admin/users/2"), "was: {request}");
+        assert!(request.contains("isAdmin"), "was: {request}");
+        assert!(request.to_lowercase().contains("authorization: bearer session-token"));
+    }
+
+    #[tokio::test]
+    async fn admin_reset_password_posts_to_the_password_route() {
+        let server = MockServer::start(204, "", None);
+        let http = client(Duration::from_secs(5));
+
+        admin_reset_password(&http, server.base_url(), "session-token", 2, "newpass")
+            .await
+            .unwrap();
+
+        let request = server.last_request();
+        assert!(request.starts_with("POST /admin/users/2/password"), "was: {request}");
+        assert!(request.contains("newpass"), "the new password is sent");
+        assert!(request.to_lowercase().contains("authorization: bearer session-token"));
+    }
+
+    #[tokio::test]
+    async fn admin_delete_user_sends_delete_with_the_bearer_token() {
+        let server = MockServer::start(204, "", None);
+        let http = client(Duration::from_secs(5));
+
+        admin_delete_user(&http, server.base_url(), "session-token", 2)
+            .await
+            .unwrap();
+
+        let request = server.last_request();
+        assert!(request.starts_with("DELETE /admin/users/2"), "was: {request}");
+        assert!(request.to_lowercase().contains("authorization: bearer session-token"));
+    }
+
+    #[tokio::test]
+    async fn admin_statuses_map_to_their_documented_codes() {
+        let cases: &[(u16, &str, &str)] = &[
+            (400, r#"{"error":{"code":"invalid_request","message":"bad body"}}"#, "invalid_request"),
+            (400, r#"{"error":{"code":"cannot_demote_self","message":"no"}}"#, "invalid_request"),
+            (400, r#"{"error":{"code":"cannot_delete_self","message":"no"}}"#, "invalid_request"),
+            (401, r#"{"error":{"code":"unauthorized","message":"expired"}}"#, "unauthorized"),
+            (403, r#"{"error":{"code":"forbidden","message":"not an admin"}}"#, "forbidden"),
+            (404, r#"{"error":{"code":"user_not_found","message":"gone"}}"#, "user_not_found"),
+            (409, r#"{"error":{"code":"username_taken","message":"taken"}}"#, "username_taken"),
+            (500, r#"{"error":{"code":"internal_error","message":"boom"}}"#, "server_error"),
+            (503, r#"{"error":{"code":"upstream_unavailable","message":"down"}}"#, "server_error"),
+            (418, r#"{"error":{"code":"teapot","message":"surprise"}}"#, "unexpected_error"),
+        ];
+
+        for (status, body, expected) in cases {
+            let server = MockServer::start(*status, body, None);
+            let http = client(Duration::from_secs(5));
+
+            let error = admin_list_users(&http, server.base_url(), "session-token")
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.code, *expected, "HTTP {status} body {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_transport_failure_is_network_error() {
+        let http = client(Duration::from_secs(5));
+
+        // Port 1 is closed, so the connect fails before any HTTP response.
+        let error = admin_list_users(&http, "http://127.0.0.1:1", "session-token")
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "network_error");
+    }
+
+    #[tokio::test]
+    async fn admin_malformed_success_body_is_unexpected_error() {
+        let server = MockServer::start(200, "this is not json", None);
+        let http = client(Duration::from_secs(5));
+
+        let error = admin_list_users(&http, server.base_url(), "session-token")
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "unexpected_error");
     }
 
     #[test]

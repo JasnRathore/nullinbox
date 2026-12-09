@@ -15,6 +15,8 @@ desktop app.
 
 - It authenticates users against hashed passwords stored in Turso.
 - It signs a stateless session token and verifies it on every request.
+- It exposes a small admin API for managing users. Admin status is read from
+  Turso on every request, never trusted from the token alone.
 - It proxies receiving and sending to Resend with its own key.
 - Turso stores users only. There is no account registry, no message store, and
   no session table.
@@ -27,16 +29,31 @@ domain-wide mail access; local account filtering is not a security boundary.
 | Method | Path | Auth | Behavior |
 | --- | --- | --- | --- |
 | `GET` | `/health` | none | Reports readiness. Verifies Turso connectivity. |
-| `POST` | `/auth/login` | none | Verifies a username and password, returns a signed session token, expiry, and the mail domain. |
+| `POST` | `/auth/login` | none | Verifies a username and password, returns a signed session token, expiry, the mail domain, and the caller's admin flag. |
+| `GET` | `/auth/me` | bearer | Returns the caller's `id`, `username`, and `isAdmin`. |
 | `GET` | `/mail/receiving` | bearer | Proxies one cursor-paginated page of received mail. Query: `limit` (values above 100 clamp to 100; invalid values default to 100) and `after`. |
 | `GET` | `/mail/receiving/:id` | bearer | Proxies one received message. |
 | `POST` | `/mail/send` | bearer | Validates and sends a message. Body: `from`, `to`, `subject`, `html`, optional `text`. |
+| `GET` | `/admin/users` | bearer + admin | Lists users as `{ users: [{ id, username, isAdmin, createdAt }] }`. Never returns a password hash. |
+| `POST` | `/admin/users` | bearer + admin | Creates a user. Body: `username`, `password`, optional `isAdmin`. Returns 201 with the new user. |
+| `PATCH` | `/admin/users/:id` | bearer + admin | Grants or revokes admin. Body: `isAdmin` (boolean). Returns the updated user. |
+| `POST` | `/admin/users/:id/password` | bearer + admin | Resets a user's password. Body: `password`. Returns 204. |
+| `DELETE` | `/admin/users/:id` | bearer + admin | Deletes a user. Returns 204. |
+
+Admin routes require a valid session whose Turso row still has `is_admin = 1`.
+A valid token for a non-admin returns `403 forbidden`, and revoking admin takes
+effect on the user's next request. An admin cannot demote or delete their own
+account; both return `400`.
 
 `POST /auth/login` returns:
 
 ```json
-{ "token": "<signed JWT>", "expiresAt": "2026-12-06T20:00:00.000Z", "domain": "example.com" }
+{ "token": "<signed JWT>", "expiresAt": "2026-12-06T20:00:00.000Z", "domain": "example.com", "isAdmin": false }
 ```
+
+Usernames are 1 to 200 characters. Passwords are 1 to 72 UTF-8 bytes, bcrypt's
+limit. Creating a user whose username already exists returns
+`409 username_taken`.
 
 `POST /mail/send` returns the Resend receipt `{ "id": "<resend id>" }`. The
 `from` address must parse as an email and its domain must equal `DOMAIN`; any
@@ -49,8 +66,10 @@ rejected before Resend is called. Request bodies are capped at 2 MB, and the
 A session token is an HS256 JWT signed with `SESSION_SECRET`. Its payload carries
 the user id and the issued and expiry times. It carries no password and no
 password hash. On every request the server verifies the signature and expiry and
-loads the user id from Turso, so deleting a user blocks the next request. User
-ids are never reused, so a deleted user's token cannot resolve to a later user.
+loads the user row from Turso, so deleting a user blocks the next request and a
+revoked admin loses admin access on their next request. The token itself carries
+no admin claim; `is_admin` is read from Turso each time. User ids are never
+reused, so a deleted user's token cannot resolve to a later user.
 Password changes leave existing tokens valid until they expire. There is no
 session table and no per-session revocation; rotate `SESSION_SECRET` to
 invalidate every token.
@@ -65,9 +84,14 @@ login response does include the non-secret `DOMAIN`.
 
 | Status | Code | When |
 | --- | --- | --- |
-| 400 | `invalid_request` | Malformed body, off-domain `from`, or a Resend 4xx that is not auth-related. |
+| 400 | `invalid_request` | Malformed body (including admin bodies), off-domain `from`, or a Resend 4xx that is not auth-related. |
+| 400 | `cannot_demote_self` | An admin tried to revoke their own admin access. |
+| 400 | `cannot_delete_self` | An admin tried to delete their own account. |
 | 401 | `unauthorized` | Missing, invalid, or expired token; deleted user; bad credentials. |
+| 403 | `forbidden` | Authenticated but not an admin. |
 | 404 | `not_found` | Unknown route or a Resend 404. |
+| 404 | `user_not_found` | An admin route named a user id that does not exist. |
+| 409 | `username_taken` | Admin create used a username that already exists. |
 | 413 | `payload_too_large` | Request body exceeds 2 MB. |
 | 429 | `too_many_attempts` | Too many failed logins for one client address or one username. |
 | 429 | `rate_limited` | Resend returned 429. |
@@ -167,12 +191,36 @@ issued. Delete a user to revoke access on the next request:
 npm run provision-user -- --username alice --delete
 ```
 
+### Bootstrapping the first admin
+
+The admin routes require an existing admin, so the first admin comes from the
+provisioning script. Create the first account with `--admin`:
+
+```sh
+PROVISION_PASSWORD='...' npm run provision-user -- --username alice --admin
+```
+
+`--admin` sets `is_admin = 1` on create or upsert; re-provisioning without it
+never silently demotes an admin. Change the flag on any existing user without
+supplying a password:
+
+```sh
+npm run provision-user -- --username alice --promote
+npm run provision-user -- --username alice --demote
+```
+
+After that, an admin can create and manage the other users through the admin
+routes.
+
 ## Turso preparation
 
 1. Create the Turso database and note its `libsql://` URL and auth token.
 2. The script and the end-to-end check create the `users` table on first run.
    To create it directly, run the schema in [DATA_MODEL.md](DATA_MODEL.md#user-schema).
-3. Provision at least one user with the command above.
+3. Provision at least one user with the command above. Add `--admin` for the
+   first account, so an admin exists to manage the rest.
+4. A database created before the admin flag upgrades on the next run: the
+   script adds the `is_admin` column idempotently and keeps every existing row.
 
 ## Deploy to Vercel
 
@@ -200,7 +248,7 @@ curl <origin>/health
 curl -sS -X POST <origin>/auth/login \
   -H 'content-type: application/json' \
   -d '{"username":"alice","password":"<password>"}'
-# {"token":"...","expiresAt":"...","domain":"..."}
+# {"token":"...","expiresAt":"...","domain":"...","isAdmin":false}
 ```
 
 Then, with the returned token, call `GET /mail/receiving` and `POST /mail/send`.

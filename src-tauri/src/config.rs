@@ -36,13 +36,18 @@ impl Theme {
     }
 }
 
-/// The persisted config: the login domain and the theme. The domain is set from
-/// a successful Hono login and used to mint local account addresses; there is no
-/// client Resend credential. See docs/ARCHITECTURE.md, "Authentication flow".
+/// The persisted config: the login domain, the admin flag, and the theme. The
+/// domain is set from a successful Hono login and used to mint local account
+/// addresses; there is no client Resend credential. See docs/ARCHITECTURE.md,
+/// "Authentication flow".
 #[derive(Debug, Clone)]
 pub struct Config {
     pub stored_domain: Option<String>,
     pub theme: Theme,
+    /// Whether the signed-in user was an admin at the last login or `me` read.
+    /// Set from the login response and persisted as `is_admin` (`0`/`1`), so
+    /// the shell can show admin mode without a request on every start.
+    pub is_admin: bool,
 }
 
 /// The payload of `get_settings`.
@@ -60,24 +65,27 @@ impl Config {
 }
 
 /// The payload of `get_auth_status` and `login`. `domain` is the effective mail
-/// domain, set from the login response.
+/// domain, set from the login response. `isAdmin` is the stored admin flag.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
     pub authenticated: bool,
     pub domain: Option<String>,
+    pub is_admin: bool,
 }
 
-/// Build the config at startup: read the stored domain and theme from the
-/// `config` table.
+/// Build the config at startup: read the stored domain, admin flag, and theme
+/// from the `config` table.
 pub fn init_config(conn: &Connection) -> Result<Config, CmdError> {
     let theme = read_value(conn, "theme")?
         .as_deref()
         .and_then(|raw| Theme::parse(raw).ok())
         .unwrap_or_default();
+    let is_admin = read_value(conn, "is_admin")?.as_deref() == Some("1");
     Ok(Config {
         stored_domain: read_value(conn, "domain")?,
         theme,
+        is_admin,
     })
 }
 
@@ -111,26 +119,28 @@ pub fn set_theme(state: &AppState, raw: &str) -> Result<(), CmdError> {
     Ok(())
 }
 
-/// Whether a session is active and the effective mail domain. See
-/// docs/ARCHITECTURE.md, "Authentication flow".
+/// Whether a session is active, the effective mail domain, and whether the
+/// signed-in user is an admin. See docs/ARCHITECTURE.md, "Authentication flow".
 pub fn auth_status(state: &AppState) -> Result<AuthStatus, CmdError> {
-    let domain = {
+    let (domain, is_admin) = {
         let cfg = state
             .config
             .lock()
             .map_err(|_| CmdError::database("config lock poisoned"))?;
-        cfg.domain().map(str::to_string)
+        (cfg.domain().map(str::to_string), cfg.is_admin)
     };
     Ok(AuthStatus {
         authenticated: state.is_authenticated(),
         domain,
+        is_admin,
     })
 }
 
-/// Persist the login domain to the `config` table and the in-memory config, so
-/// the existing account-minting path can use it. See docs/ARCHITECTURE.md,
-/// "Client integration".
-pub fn set_domain(state: &AppState, domain: String) -> Result<(), CmdError> {
+/// Persist the login domain and admin flag to the `config` table and the
+/// in-memory config together, so the existing account-minting path can use the
+/// domain and the shell can show admin mode. See docs/ARCHITECTURE.md, "Client
+/// integration".
+pub fn set_login(state: &AppState, domain: String, is_admin: bool) -> Result<(), CmdError> {
     let domain = validate_domain(&domain)?;
 
     {
@@ -139,6 +149,7 @@ pub fn set_domain(state: &AppState, domain: String) -> Result<(), CmdError> {
             .lock()
             .map_err(|_| CmdError::database("database lock poisoned"))?;
         write_value(&conn, "domain", &domain)?;
+        write_value(&conn, "is_admin", admin_flag(is_admin))?;
     }
 
     let mut cfg = state
@@ -146,15 +157,43 @@ pub fn set_domain(state: &AppState, domain: String) -> Result<(), CmdError> {
         .lock()
         .map_err(|_| CmdError::database("config lock poisoned"))?;
     cfg.stored_domain = Some(domain);
+    cfg.is_admin = is_admin;
     Ok(())
 }
 
-/// Log out: delete the stored session token and clear the in-memory session.
-/// Accounts, messages, and the stored domain are left untouched, so the mail
-/// list survives the next login. See docs/ARCHITECTURE.md, "Authentication
+/// Persist the admin flag to the `config` table and the in-memory config. Used
+/// at login, on logout, and when the server rejects an admin call with
+/// `forbidden` (the signed-in user was demoted).
+pub fn set_admin(state: &AppState, is_admin: bool) -> Result<(), CmdError> {
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| CmdError::database("database lock poisoned"))?;
+        write_value(&conn, "is_admin", admin_flag(is_admin))?;
+    }
+
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| CmdError::database("config lock poisoned"))?;
+    cfg.is_admin = is_admin;
+    Ok(())
+}
+
+/// The stored representation of the admin flag in the `config` table.
+fn admin_flag(is_admin: bool) -> &'static str {
+    if is_admin { "1" } else { "0" }
+}
+
+/// Log out: delete the stored session token, clear the in-memory session, and
+/// drop the stored admin flag. Accounts, messages, and the stored domain are
+/// left untouched, so the mail list survives the next login; admin mode does
+/// not, since it needs a session. See docs/ARCHITECTURE.md, "Authentication
 /// flow".
 pub fn logout(state: &AppState) -> Result<(), CmdError> {
     state.clear_session()?;
+    set_admin(state, false)?;
     state.resume_polling();
     Ok(())
 }
@@ -252,6 +291,7 @@ mod tests {
         Config {
             stored_domain: None,
             theme: Theme::System,
+            is_admin: false,
         }
     }
 
@@ -311,12 +351,13 @@ mod tests {
         assert!(!auth_status(&state).unwrap().authenticated);
         assert_eq!(auth_status(&state).unwrap().domain, None);
 
-        set_domain(&state, "Example.COM.".into()).unwrap();
+        set_login(&state, "Example.COM.".into(), false).unwrap();
         state.set_session("token".into()).unwrap();
 
         let status = auth_status(&state).unwrap();
         assert!(status.authenticated);
         assert_eq!(status.domain.as_deref(), Some("example.com"));
+        assert!(!status.is_admin, "a domain-only write does not grant admin");
 
         // The domain is written to the config table, so a restart reloads it.
         {
@@ -328,7 +369,7 @@ mod tests {
 
         // An invalid domain is rejected and leaves the stored domain untouched.
         assert_eq!(
-            set_domain(&state, "no-dot".into()).unwrap_err().code,
+            set_login(&state, "no-dot".into(), false).unwrap_err().code,
             "invalid_domain"
         );
         assert_eq!(auth_status(&state).unwrap().domain.as_deref(), Some("example.com"));
@@ -337,6 +378,60 @@ mod tests {
         let json = serde_json::to_value(auth_status(&state).unwrap()).unwrap();
         assert_eq!(json["authenticated"], true);
         assert_eq!(json["domain"], "example.com");
+        assert_eq!(json["isAdmin"], false);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn login_stores_the_admin_flag_and_logout_drops_it() {
+        let path = std::env::temp_dir().join(format!("nullinbox-admin-flag-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::db::open(&path).unwrap();
+        let state = AppState::new(conn, empty_config());
+        state.set_session("token".into()).unwrap();
+
+        set_login(&state, "Example.COM.".into(), true).unwrap();
+
+        let status = auth_status(&state).unwrap();
+        assert!(status.is_admin, "the login admin flag is reported");
+        assert_eq!(status.domain.as_deref(), Some("example.com"));
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(read_value(&conn, "is_admin").unwrap().as_deref(), Some("1"));
+        }
+        // A restart reloads both the domain and the admin flag.
+        let reloaded = init_config(&state.db.lock().unwrap()).unwrap();
+        assert!(reloaded.is_admin);
+        assert_eq!(reloaded.domain(), Some("example.com"));
+
+        // Logging out drops admin mode but keeps the domain.
+        logout(&state).unwrap();
+        assert!(!auth_status(&state).unwrap().is_admin);
+        assert_eq!(
+            auth_status(&state).unwrap().domain.as_deref(),
+            Some("example.com")
+        );
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(read_value(&conn, "is_admin").unwrap().as_deref(), Some("0"));
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn set_admin_updates_the_stored_flag() {
+        let path = std::env::temp_dir().join(format!("nullinbox-set-admin-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::db::open(&path).unwrap();
+        let state = AppState::new(conn, empty_config());
+
+        assert!(!auth_status(&state).unwrap().is_admin);
+        set_admin(&state, true).unwrap();
+        assert!(auth_status(&state).unwrap().is_admin);
+        set_admin(&state, false).unwrap();
+        assert!(!auth_status(&state).unwrap().is_admin);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -348,7 +443,7 @@ mod tests {
         let conn = crate::db::open(&path).unwrap();
         let state = AppState::new(conn, empty_config());
 
-        set_domain(&state, "example.com".into()).unwrap();
+        set_login(&state, "example.com".into(), false).unwrap();
         state.set_session("token".into()).unwrap();
         assert!(auth_status(&state).unwrap().authenticated);
 
