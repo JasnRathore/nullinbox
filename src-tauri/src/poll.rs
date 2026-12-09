@@ -30,7 +30,7 @@ struct AuthErrorEvent {
     message: String,
 }
 
-/// The code emitted when the Hono service rejects the session with a 401. The
+/// The code emitted when the API rejects the session with a 401. The
 /// frontend returns to the login screen on this code.
 const SESSION_EXPIRED: &str = "session_expired";
 
@@ -212,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_403_is_skipped_without_pausing() {
-        // Hono only signals an expired session with a 401; a 403 is not treated
+        // The API only signals an expired session with a 401; a 403 is not treated
         // as an auth failure by the receiving path.
         let server = MockServer::routed(vec![Route::json(
             "",

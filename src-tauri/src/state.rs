@@ -6,14 +6,14 @@ use rusqlite::Connection;
 
 use crate::config::Config;
 use crate::error::CmdError;
-use crate::hono;
+use crate::api;
 use crate::session::SessionStore;
 #[cfg(test)]
 use crate::session::InMemorySessionStore;
 
 /// Shared application state. Owns the single SQLite connection, the effective
 /// config, the reusable HTTP client, and the signed session token. The session
-/// token is the only credential held; both the Hono receive path and the Hono
+/// token is the only credential held; both the API receive path and the API
 /// send path use it. See docs/ARCHITECTURE.md, "One owner per state" and
 /// "Authentication flow".
 ///
@@ -61,7 +61,7 @@ impl AppState {
         config: Config,
         session_store: Box<dyn SessionStore>,
     ) -> Self {
-        Self::with_stores(db, config, hono::api_base(), session_store)
+        Self::with_stores(db, config, api::api_base(), session_store)
     }
 
     /// The full constructor: every injectable piece of state is supplied here,

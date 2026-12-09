@@ -14,7 +14,7 @@ stateDiagram-v2
   Ready --> [*]
 ```
 
-The app is LoggedOut unless the session store holds a session token, in which case it starts Ready and skips the login screen. The login screen asks for a username and password. On success the backend stores the returned session token in the session store, saves the mail domain to local config, and the app is Ready. The password is never stored. The user can log out at any time, which deletes the stored token and returns to the login screen; accounts and messages stay on the device. A poll that receives a Hono 401 clears the token and emits `session_expired`, which also returns the app to the login screen, where the user re-authenticates.
+The app is LoggedOut unless the session store holds a session token, in which case it starts Ready and skips the login screen. The login screen asks for a username and password. On success the backend stores the returned session token in the session store, saves the mail domain to local config, and the app is Ready. The password is never stored. The user can log out at any time, which deletes the stored token and returns to the login screen; accounts and messages stay on the device. A poll that receives an API 401 clears the token and emits `session_expired`, which also returns the app to the login screen, where the user re-authenticates.
 
 ## Polling loop
 
@@ -29,7 +29,7 @@ stateDiagram-v2
   Refreshing --> Idle: mail list refreshed
   Polling --> Retrying: transient failure (408, 429, 5xx, or network)
   Retrying --> Idle: wait, then try again next cycle
-  Polling --> SessionExpired: Hono 401
+  Polling --> SessionExpired: API 401
   SessionExpired --> LoggedOut: session_expired event, token cleared
   LoggedOut --> Idle: login succeeds
 ```

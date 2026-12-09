@@ -58,7 +58,7 @@ Why: a person has to read and share these addresses. Word pairs are easy to say 
 
 ### 7. Receiving model: polling every 30 seconds
 
-A background Rust task polls the authenticated Hono receiving endpoint every 30 seconds. No webhooks, no tunnels, and no direct Resend call from the client.
+A background Rust task polls the authenticated API receiving endpoint every 30 seconds. No webhooks, no tunnels, and no direct Resend call from the client.
 
 Why: polling is simple and well within Resend's limits. It needs no public URL and no extra infrastructure to host, and routing it through the API keeps the Resend key on the server.
 
@@ -118,23 +118,23 @@ Why: the server holds the Resend key and the mail domain. A username and passwor
 
 ## Authenticated proxy decisions
 
-The following decisions define the authenticated proxy. The clients and the API in `server/` implement all of the decisions below together; decisions 1 through 16 describe the client, and decisions 17 through 21 describe the service boundary.
+The following decisions define the authenticated proxy. The clients and the API in `apps/web` implement all of the decisions below together; decisions 1 through 16 describe the client, and decisions 17 through 21 describe the service boundary.
 
 ### 17. Email accounts: local to each device
 
-Email accounts keep the current local lifecycle. Each device mints addresses and stores them in its own SQLite database. Login returns the non-secret mail domain that local minting requires. Hono does not store account assignments or restore accounts after a reinstall or device change.
+Email accounts keep the current local lifecycle. Each device mints addresses and stores them in its own SQLite database. Login returns the non-secret mail domain that local minting requires. The API does not store account assignments or restore accounts after a reinstall or device change.
 
 Why: the team requires user authentication but not account persistence. Keeping accounts local avoids a shared account registry and preserves the existing account model.
 
 ### 18. Authentication: manually provisioned users and signed sessions
 
-An administrator creates users directly in Turso. Hono exposes no public registration endpoint. A user logs in with a username and password. Hono verifies the password hash and returns an expiring signed session token. Turso stores users only, so the session is stateless. Logout deletes the token on the client. Hono checks that the user still exists on each request, which allows an administrator to revoke access by deleting the user.
+An administrator creates users directly in Turso. The API exposes no public registration endpoint. A user logs in with a username and password. The API verifies the password hash and returns an expiring signed session token. Turso stores users only, so the session is stateless. Logout deletes the token on the client. The API checks that the user still exists on each request, which allows an administrator to revoke access by deleting the user.
 
 Why: the initial user set is small and trusted. Manual provisioning prevents open signup without adding an administrative UI. Signed sessions authenticate requests without requiring a session table or placing a shared secret in a client binary.
 
 ### 19. Resend access: an authenticated domain-wide proxy
 
-Hono holds the Resend API key and makes every Resend request. Any authenticated user can list received mail for the domain and send from any address on that domain. Clients keep their existing local recipient filter and choose their own local `from` addresses. Hono validates that every `from` address belongs to the configured mail domain.
+The API holds the Resend API key and makes every Resend request. Any authenticated user can list received mail for the domain and send from any address on that domain. Clients keep their existing local recipient filter and choose their own local `from` addresses. The API validates that every `from` address belongs to the configured mail domain.
 
 Why: users should need only their username and password. A Resend key in a distributed binary would remain extractable even with a small trusted user group. The server has no account assignments, so it cannot enforce per-user address ownership. Domain-wide access is an explicit trusted-user boundary, not private mailbox isolation.
 
@@ -156,7 +156,7 @@ Decisions 22 through 28 define the web platform and the shared UI. The full plan
 
 ### 22. Web framework: Next.js with the App Router
 
-The deployable web app is Next.js. It serves the UI and mounts the existing Hono app at `/api`. Why: one deployment serves the authenticated UI and the API, and the route logic and tests survive the move. Astro would still need a server adapter and a separate API surface, and porting the handlers into Next route files would duplicate working code.
+The deployable web app is Next.js. It serves the UI and implements the API with Next.js route handlers under `app/api`. Why: one deployment serves the authenticated UI and the API, and the route handlers share the server modules and tests. Astro would still need a server adapter and a separate API surface.
 
 ### 23. Domains: web and API on a subdomain, mail on the root
 
@@ -180,7 +180,7 @@ The web app polls every 30 seconds while a session exists and the document is vi
 
 ### 28. Migration order: expand, migrate callers, contract
 
-Add the workspace and the Next app beside the old code, move the callers to the shared packages, then delete the legacy Hono Vercel entry and the direct imports. Why: the shared package change touches every component, and each phase ends in a check.
+Add the workspace and the Next app beside the old code, move the callers to the shared packages and the Next route handlers, then delete the legacy Hono mount, Vercel entry, and direct imports. Why: the shared package change touches every component, and each phase ends in a check.
 
 ## User flows
 

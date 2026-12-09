@@ -1,16 +1,15 @@
 # nullinbox server
 
-The nullinbox API is an authenticated Hono app. It logs users in, then proxies
-Resend requests for them. A Next.js app in `apps/web` serves the web UI and
-mounts the Hono app at `/api`. The API runs on Vercel at
+The nullinbox API is served by the Next.js app in `apps/web`. It logs users in,
+then proxies Resend requests for them. It runs on Vercel at
 `https://mail.nullinbox.fun`, stores users in Turso, and holds the Resend key so
 no client needs it. See the [service architecture](ARCHITECTURE.md#authenticated-service),
 [the web platform](WEB_PLATFORM.md), and the [design
 decisions](DESIGN.md#authenticated-proxy-decisions) for why it is shaped this
 way.
 
-The route logic lives in `server/` at the repository root. It is a separate
-workspace package with its own `package.json`. The deployable is `apps/web`.
+The route handlers live in `apps/web/app/api`. The shared server modules live in
+`apps/web/src/lib/server`. There is no separate server package.
 
 ## What it owns
 
@@ -27,9 +26,8 @@ domain-wide mail access; local account filtering is not a security boundary.
 
 ## Routes
 
-The Hono app uses the paths below. The Next.js app mounts it at `/api`, so the
-deployed path is `/api` plus the path in the table. The native client uses the
-base `https://mail.nullinbox.fun/api`. The web client uses its own origin and an
+The route handlers use the paths below. The native client uses the base
+`https://mail.nullinbox.fun/api`. The web client uses its own origin and an
 httpOnly cookie.
 
 | Method | Path | Auth | Behavior |
@@ -46,11 +44,11 @@ httpOnly cookie.
 | `POST` | `/admin/users/:id/password` | bearer + admin | Resets a user's password. Body: `password`. Returns 204. |
 | `DELETE` | `/admin/users/:id` | bearer + admin | Deletes a user. Returns 204. |
 
-The web app adds three session routes outside the Hono app.
+The web app adds three session routes outside the mail and admin route handlers.
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| `POST` | `/api/session` | Logs in through the Hono route, sets the `ni_session` httpOnly cookie, and returns the auth status without the token. |
+| `POST` | `/api/session` | Logs in through the login route, sets the `ni_session` httpOnly cookie, and returns the auth status without the token. |
 | `GET` | `/api/session` | Reads the cookie, calls `/auth/me`, and returns the auth status. |
 | `DELETE` | `/api/session` | Clears the cookie. |
 
@@ -91,10 +89,10 @@ invalidate every token.
 The token lifetime is `SESSION_TTL_SECONDS`, default 43200 seconds (12 hours).
 
 The native clients send the token as `Authorization: Bearer <token>`. The web
-app sends it in an httpOnly, Secure, SameSite=Lax `ni_session` cookie. The web
-proxy reads the cookie and adds the bearer header before it forwards a request
-to the Hono app. Page JavaScript never reads the token. The cookie lifetime
-matches the token lifetime.
+app sends it in an httpOnly, Secure, SameSite=Lax `ni_session` cookie. The
+protected route handlers accept either the bearer header or the cookie, so page
+JavaScript never reads the token. The cookie lifetime matches the token
+lifetime.
 
 ## Error contract
 
@@ -145,8 +143,8 @@ repository-root `.env`; on Vercel they come from the project environment.
 The server rejects a `SESSION_SECRET` that equals `TURSO_TOKEN` or `RESEND_KEY`
 when it reads the environment.
 
-`server/.env.example` lists the names with no values. Do not put real values in
-documentation, logs, tests, or tickets.
+`apps/web/.env.example` lists the names with no values. Do not put real values
+in documentation, logs, tests, or tickets.
 
 ## Local development
 
@@ -154,7 +152,7 @@ Install once from the repository root and copy the environment example:
 
 ```sh
 npm install
-cp server/.env.example .env   # then fill in real values
+cp apps/web/.env.example .env   # then fill in real values
 ```
 
 Run the Next.js app locally. It loads the root `.env` and serves the web app and
@@ -162,13 +160,6 @@ the API at `/api` on port 3000:
 
 ```sh
 npm run dev --workspace @nullinbox/web
-```
-
-The Hono package still has a standalone Node entry for API-only work:
-
-```sh
-npm run dev --workspace @nullinbox/server   # watch mode, port 8787
-npm start --workspace @nullinbox/server     # one-shot
 ```
 
 Check readiness:
@@ -184,18 +175,14 @@ The `GET /health` route verifies Turso connectivity with `TURSO_URL` and
 ### Tests and the local end-to-end check
 
 ```sh
-npm run typecheck --workspace @nullinbox/server   # tsc --noEmit
-npm test --workspace @nullinbox/server            # unit and route tests, offline with fakes
-npm run e2e --workspace @nullinbox/server         # boots the real API against real Turso and Resend
+npm run typecheck --workspace @nullinbox/web   # tsc --noEmit
+npm test --workspace @nullinbox/web            # route, store, and UI tests, offline with fakes
 ```
 
-The unit tests replace Turso and Resend with fakes, so they need no network and
-no secrets. Their fixture values are obvious placeholders, not real
-credentials. The end-to-end check provisions a throwaway user in the real Turso
-database, boots the real server, and drives login, receiving, and sending over
-HTTP with the real Resend key. It prints check names and outcomes only, never an
-environment value. It sends one real email, which counts against the Resend
-quota. Set `E2E_TO` to redirect that send; it defaults to an address on `DOMAIN`.
+The tests replace Turso and Resend with fakes, so they need no network and no
+secrets. Their fixture values are obvious placeholders, not real credentials.
+The live smoke tests in the deployment section exercise the real Turso database
+and the real Resend key.
 
 ## Manual user provisioning
 
@@ -203,7 +190,7 @@ The server exposes no registration endpoint. Create users with the provisioning
 script, which hashes the password and upserts the row:
 
 ```sh
-PROVISION_PASSWORD='...' npm run provision-user --workspace @nullinbox/server -- --username alice
+PROVISION_PASSWORD='...' npm run provision-user --workspace @nullinbox/web -- --username alice
 ```
 
 The password is read from `PROVISION_PASSWORD`, or `--password`, or piped
@@ -212,7 +199,7 @@ username rotates the password hash, which does not invalidate tokens already
 issued. Delete a user to revoke access on the next request:
 
 ```sh
-npm run provision-user --workspace @nullinbox/server -- --username alice --delete
+npm run provision-user --workspace @nullinbox/web -- --username alice --delete
 ```
 
 ### Bootstrapping the first admin
@@ -221,7 +208,7 @@ The admin routes require an existing admin, so the first admin comes from the
 provisioning script. Create the first account with `--admin`:
 
 ```sh
-PROVISION_PASSWORD='...' npm run provision-user --workspace @nullinbox/server -- --username alice --admin
+PROVISION_PASSWORD='...' npm run provision-user --workspace @nullinbox/web -- --username alice --admin
 ```
 
 `--admin` sets `is_admin = 1` on create or upsert; re-provisioning without it
@@ -229,8 +216,8 @@ never silently demotes an admin. Change the flag on any existing user without
 supplying a password:
 
 ```sh
-npm run provision-user --workspace @nullinbox/server -- --username alice --promote
-npm run provision-user --workspace @nullinbox/server -- --username alice --demote
+npm run provision-user --workspace @nullinbox/web -- --username alice --promote
+npm run provision-user --workspace @nullinbox/web -- --username alice --demote
 ```
 
 After that, an admin can create and manage the other users through the admin
@@ -239,7 +226,7 @@ routes.
 ## Turso preparation
 
 1. Create the Turso database and note its `libsql://` URL and auth token.
-2. The script and the end-to-end check create the `users` table on first run.
+2. The provisioning script creates the `users` table on first run.
    To create it directly, run the schema in [DATA_MODEL.md](DATA_MODEL.md#user-schema).
 3. Provision at least one user with the command above. Add `--admin` for the
    first account, so an admin exists to manage the rest.

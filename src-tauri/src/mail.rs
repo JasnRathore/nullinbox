@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::error::CmdError;
-use crate::hono;
+use crate::api;
 use crate::resend::{FetchError, ReceivedEmail};
 use crate::state::AppState;
 
@@ -295,7 +295,7 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
 
     let mut after: Option<String> = None;
     loop {
-        let page = hono::list_receiving(
+        let page = api::list_receiving(
             &state.http,
             &context.origin,
             &context.token,
@@ -321,7 +321,7 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
                 continue; // Foreign mail: dropped silently.
             };
 
-            let detail = hono::get_receiving(&state.http, &context.origin, &context.token, id)
+            let detail = api::get_receiving(&state.http, &context.origin, &context.token, id)
                 .await?;
             if store_detail(state, &detail, id, matched.account_id, &matched.address, &matched.recipients)? {
                 summary.new_messages += 1;
@@ -344,7 +344,7 @@ pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> 
     Ok(summary)
 }
 
-/// The session token, Hono origin, and the lowercase minted-address map for one
+/// The session token, API base, and the lowercase minted-address map for one
 /// cycle.
 struct PollContext {
     token: String,

@@ -1,6 +1,6 @@
 //! The shared receiving wire types. Sending now runs through the authenticated
-//! Hono service (`hono.rs`), so this module no longer talks to Resend directly;
-//! it owns the wire shapes and the failure classification that the Hono
+//! API (`api.rs`), so this module no longer talks to Resend directly;
+//! it owns the wire shapes and the failure classification that the API
 //! receiving client and the poll loop reuse.
 //!
 //! `ReceivedEmail` / `ReceivedList` describe the receiving wire explicitly, and

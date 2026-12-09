@@ -1,55 +1,32 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { signSession } from "../src/lib/server/token";
+import {
+  FakeResendClient,
+  FakeUserStore,
+  makeDeps,
+  TEST_ENV,
+  TEST_PASSWORD,
+  testPasswordHash,
+} from "./server/helpers";
+
 /**
- * The session route behavior, with a fake Hono app. The fake mirrors the
- * documented route contract in docs/SERVER.md: a good login returns a token
- * and domain, and `/auth/me` accepts only the good bearer token.
+ * The session route uses the real login and me handlers with fake dependencies.
+ * Only `getDeps` is mocked, which is where the route reads the environment.
  */
-vi.mock("@nullinbox/server", () => {
-  const fakeFetch = async (request: Request): Promise<Response> => {
-    const url = new URL(request.url);
-
-    if (url.pathname === "/auth/login" && request.method === "POST") {
-      const body = (await request.json()) as { username?: string; password?: string };
-      if (body.username === "alice" && body.password === "hunter2") {
-        return Response.json({
-          token: "good-token",
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          domain: "nullinbox.fun",
-          isAdmin: true,
-        });
-      }
-      return Response.json(
-        { error: { code: "unauthorized", message: "Invalid username or password" } },
-        { status: 401 },
-      );
-    }
-
-    if (url.pathname === "/auth/me") {
-      const authorization = request.headers.get("authorization");
-      if (authorization === "Bearer good-token") {
-        return Response.json({ id: 1, username: "alice", isAdmin: true });
-      }
-      return Response.json(
-        { error: { code: "unauthorized", message: "Authentication required" } },
-        { status: 401 },
-      );
-    }
-
-    return Response.json(
-      { error: { code: "not_found", message: "Not found" } },
-      { status: 404 },
-    );
-  };
-
-  return {
-    createDeps: () => ({ env: { domain: "nullinbox.fun" } }),
-    createApp: () => ({ fetch: fakeFetch }),
-  };
-});
+const state = vi.hoisted(() => ({ deps: undefined as unknown }));
+vi.mock("@/lib/server/runtime", () => ({ getDeps: () => state.deps }));
 
 const { POST, GET, DELETE } = await import("../app/api/session/route");
+
+const ENV = { ...TEST_ENV, domain: "nullinbox.fun" };
+
+async function buildDeps() {
+  const users = new FakeUserStore();
+  users.seed("alice", await testPasswordHash(), true);
+  return makeDeps({ users, resend: new FakeResendClient(), env: ENV });
+}
 
 function loginRequest(body: unknown): NextRequest {
   return new NextRequest("http://localhost/api/session", {
@@ -60,24 +37,24 @@ function loginRequest(body: unknown): NextRequest {
 }
 
 describe("web session bridge", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  beforeEach(async () => {
+    state.deps = await buildDeps();
   });
 
   it("logs in, sets an httpOnly cookie, and never returns the token", async () => {
-    const response = await POST(loginRequest({ username: "alice", password: "hunter2" }));
+    const response = await POST(loginRequest({ username: "alice", password: TEST_PASSWORD }));
 
     expect(response.status).toBe(200);
-    const body = await response.json();
+    const body = (await response.json()) as Record<string, unknown>;
     expect(body).toEqual({
       authenticated: true,
       domain: "nullinbox.fun",
       isAdmin: true,
     });
-    expect(JSON.stringify(body)).not.toContain("good-token");
+    expect(body.token).toBeUndefined();
 
     const cookie = response.headers.get("set-cookie") ?? "";
-    expect(cookie).toContain("ni_session=good-token");
+    expect(cookie).toContain("ni_session=");
     expect(cookie.toLowerCase()).toContain("httponly");
     expect(cookie.toLowerCase()).toContain("samesite=lax");
     expect(cookie.toLowerCase()).toContain("path=/");
@@ -88,13 +65,15 @@ describe("web session bridge", () => {
 
     expect(response.status).toBe(401);
     expect(response.headers.get("set-cookie")).toBeNull();
-    const body = await response.json();
+    const body = (await response.json()) as { error: { code: string } };
     expect(body.error.code).toBe("unauthorized");
   });
 
   it("reports the signed-in user from the cookie", async () => {
+    const deps = state.deps as ReturnType<typeof makeDeps>;
+    const { token } = await signSession(deps.env, 1);
     const request = new NextRequest("http://localhost/api/session", {
-      headers: { cookie: "ni_session=good-token" },
+      headers: { cookie: `ni_session=${token}` },
     });
 
     const response = await GET(request);
@@ -118,9 +97,9 @@ describe("web session bridge", () => {
     });
   });
 
-  it("clears an expired cookie and reports logged out", async () => {
+  it("clears an invalid cookie and reports logged out", async () => {
     const request = new NextRequest("http://localhost/api/session", {
-      headers: { cookie: "ni_session=expired-token" },
+      headers: { cookie: "ni_session=not-a-valid-token" },
     });
 
     const response = await GET(request);

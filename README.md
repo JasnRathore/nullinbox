@@ -16,7 +16,7 @@ The mail domain stays `nullinbox.fun`. The web app and API live on `mail.nullinb
 - Mark read and delete. Deletes are permanent, require confirmation, and apply to accounts as well as messages.
 - Multiple accounts.
 - Dark and light mode. The theme follows the operating system and can be set to system, light, or dark.
-- Incoming mail is fetched by polling the authenticated Hono receiving endpoint (`GET /mail/receiving`, cursor paginated) every 30 seconds from a background Rust task.
+- Incoming mail is fetched by polling the authenticated API receiving endpoint (`GET /api/mail/receiving`, cursor paginated) every 30 seconds from a background Rust task.
 - HTML bodies are sanitized. Scripts are stripped, and remote images are blocked by default. Plain text is shown as a fallback.
 - Attachment metadata only: filename, content type, disposition, size, and content-id. Raw attachment bytes stay out of the app.
 
@@ -24,7 +24,7 @@ Resend's free plan allows 100 emails per day and 3,000 per month, and both sent 
 
 ## Authenticated proxy server
 
-Both clients talk to an authenticated API for all mail. The deployable is a Next.js app in `apps/web`, hosted on Vercel at `mail.nullinbox.fun` with a Turso database that stores only users. It serves the web UI and mounts the Hono route logic from `server/` at `/api`. It logs users in and proxies every Resend request with its own key. See [docs/SERVER.md](docs/SERVER.md) for its routes, configuration, manual user provisioning, and deployment steps.
+Both clients talk to an authenticated API for all mail. The deployable is a Next.js app in `apps/web`, hosted on Vercel at `mail.nullinbox.fun` with a Turso database that stores only users. It serves the web UI and implements the API with Next.js route handlers under `app/api`. It logs users in and proxies every Resend request with its own key. See [docs/SERVER.md](docs/SERVER.md) for its routes, configuration, manual user provisioning, and deployment steps.
 
 The server has these properties:
 
@@ -83,7 +83,7 @@ Prerequisites:
 
 ### First build
 
-In development, the native client talks to the production API base by default. Set the `NULLINBOX_API_BASE` environment variable to point at another base, such as a local or staging server. The native client has no Resend key and no domain environment override; the domain comes from login. The web app reads the API on its own origin and needs the API environment variables from `server/.env`. Keep the server's `.env` out of version control; never commit a secret.
+In development, the native client talks to the production API base by default. Set the `NULLINBOX_API_BASE` environment variable to point at another base, such as a local or staging server. The native client has no Resend key and no domain environment override; the domain comes from login. The web app reads the API on its own origin and needs the API environment variables from the root `.env` (the example is `apps/web/.env.example`). Keep `.env` out of version control; never commit a secret.
 
 ```sh
 npm install
@@ -109,7 +109,7 @@ npm scripts from the workspace root `package.json`:
   - `src/lib/native-client.ts`: the `MailClient` adapter over `tauri.ts` and the Tauri event bus.
 - `packages/client/` contains `@nullinbox/client`: the domain types, the `MailClient` interface, its React provider and hook, and the theme provider.
 - `packages/ui/` contains `@nullinbox/ui`: the shadcn/ui primitives, the app components, the icons, and the Tailwind theme CSS. Both the desktop and web apps render these components.
-- `apps/web/` contains `@nullinbox/web`: the Next.js web app. `app/api/[[...route]]/route.ts` mounts the Hono app at `/api`. `src/lib/web-client/` holds the IndexedDB store and the web `MailClient`.
+- `apps/web/` contains `@nullinbox/web`: the Next.js web app. `app/api/` holds one route handler per endpoint. `src/lib/server/` holds the environment, Turso, Resend, password, and token modules. `src/lib/web-client/` holds the IndexedDB store and the web `MailClient`.
 - `src-tauri/src/` contains the Rust backend.
   - `lib.rs`: the Tauri entry point. Restores the stored session, registers commands, and spawns the poll task.
   - `state.rs`: `AppState`, holding the mutex-guarded SQLite connection, config, the HTTP client, the API base, and the session token plus its `SessionStore`.
@@ -118,12 +118,11 @@ npm scripts from the workspace root `package.json`:
   - `accounts.rs`: account CRUD and address minting.
   - `mail.rs`: inbound polling, the foreign-mail filter, list, get, mark read, delete.
   - `send.rs`: compose and send through the API.
-  - `hono.rs`: the thin API client for login, receiving, and send.
+  - `api.rs`: the thin API client for login, receiving, and send.
   - `session.rs`: the platform session token store (OS keyring on desktop, an app-private file on Android).
   - `resend.rs`: the shared receiving wire types and retry classification.
   - `error.rs`: the `CmdError` wire shape.
   - `poll.rs`: the background 30-second poll loop.
-- `server/` contains `@nullinbox/server`: the Hono route logic, Turso user store, and Resend proxy, mounted by the Next.js app. See [docs/SERVER.md](docs/SERVER.md).
 - `docs/` contains the architecture, design, data model, setup, states, and web platform docs.
 
 ## Docs

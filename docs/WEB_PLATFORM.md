@@ -6,11 +6,11 @@ Read it with [ARCHITECTURE.md](./ARCHITECTURE.md), [DESIGN.md](./DESIGN.md), [DA
 
 ## Goal
 
-nullinbox currently ships a Tauri desktop app and an Android build. Every mail request goes through a Hono service on Vercel. This change adds a web app at `https://mail.nullinbox.fun` and makes that Next.js app the only deployable that serves both the web UI and the API. Minted addresses and received mail stay on `nullinbox.fun`. The web app and the native apps render the same React components from one local package, so a UI change lands once.
+nullinbox currently ships a Tauri desktop app and an Android build. Every mail request goes through an API on Vercel. This change adds a web app at `https://mail.nullinbox.fun` and makes that Next.js app the only deployable that serves both the web UI and the API. Minted addresses and received mail stay on `nullinbox.fun`. The web app and the native apps render the same React components from one local package, so a UI change lands once.
 
 The smallest change that meets the goal:
 
-- Keep the existing Hono route logic as a library. Mount it inside a Next.js app at `/api`.
+- Implement the API with Next.js route handlers in `apps/web`.
 - Extract the current React UI into a shared package. Keep the native and web apps as thin runtimes that provide data through one interface.
 - Move the deployed origin to `mail.nullinbox.fun`. Leave the mail domain alone.
 - Give the web app a local browser store that mirrors the device-local native model.
@@ -19,7 +19,7 @@ The smallest change that meets the goal:
 
 In scope:
 
-- A Next.js app in `apps/web` that serves the web UI and mounts the API at `/api`.
+- A Next.js app in `apps/web` that serves the web UI and implements the API with route handlers under `app/api`.
 - A shared component package `@nullinbox/ui` and a shared contract package `@nullinbox/client`.
 - A web client adapter backed by IndexedDB.
 - An httpOnly cookie session for the web app. Native clients keep bearer tokens.
@@ -32,7 +32,7 @@ Out of scope for this change:
 - Cross-device sync and account recovery.
 - Web push notifications and background sync after the tab closes.
 - Moving the Rust backend out of the Tauri app.
-- A rewrite of the Hono route handlers into Next.js route handlers.
+
 
 ## Decisions
 
@@ -40,9 +40,9 @@ These continue the numbered decisions in [DESIGN.md](./DESIGN.md). Decision 21 i
 
 ### 22. Web framework: Next.js with the App Router
 
-The deployable web app is Next.js. One Vercel project serves the UI and the API. The API route handler mounts the existing Hono app from `server/`, so the route behavior, error contract, and tests stay.
+The deployable web app is Next.js. One Vercel project serves the UI and the API. The API is a set of App Router route handlers under `app/api`, backed by shared server modules under `src/lib/server`.
 
-Why: the API needs server-side secrets and Turso access, and the web UI needs an authenticated client. Next.js gives both in one deployment. Astro would still need a server adapter and a separate API surface for the same result. Porting the handlers into Next route files would duplicate the Hono tests and rewriting code that already works.
+Why: the API needs server-side secrets and Turso access, and the web UI needs an authenticated client. Next.js gives both in one deployment. Astro would still need a server adapter and a separate API surface for the same result. A separate Hono deployable also forced a second framework preset and a second build on Vercel. Next route handlers remove that second surface.
 
 ### 23. Domains: web and API on a subdomain, mail on the root
 
@@ -70,7 +70,7 @@ Why: Turso stores users only. A server-side mail store would add account ownersh
 
 ### 26. Web session: httpOnly cookie bridge
 
-The web app logs in through `POST /api/session`. That route calls the Hono login, sets the signed token in an httpOnly, Secure, SameSite=Lax cookie named `ni_session`, and returns the auth status without the token. A proxy reads the cookie and adds `Authorization: Bearer <token>` before it forwards a request to the Hono app. Native clients keep sending bearer tokens.
+The web app logs in through `POST /api/session`. That route calls the same login handler as `POST /api/auth/login`, sets the signed token in an httpOnly, Secure, SameSite=Lax cookie named `ni_session`, and returns the auth status without the token. The protected route handlers accept either the bearer header or the cookie. Native clients keep sending bearer tokens.
 
 Why: browser JavaScript never needs to read the session token. An httpOnly cookie keeps the token out of reach of page scripts. The native path does not change because the API still accepts a bearer token.
 
@@ -86,7 +86,7 @@ The work runs in three phases.
 
 1. Expand. Add the workspace, the shared packages, and the Next app beside the existing code.
 2. Migrate. Point the desktop UI at the shared packages and the shared `MailClient`. Add the web adapter and the web UI. Point the native API base at the new origin.
-3. Contract. Delete the legacy Hono Vercel entry and the old direct Tauri imports once no caller remains.
+3. Contract. Delete the legacy Hono package, its Vercel entry, and the old direct Tauri imports once no caller remains.
 
 Why: the shared package changes touch every component. The sequence keeps each step verifiable and removes the old surface in the same wave as the last caller moves.
 
@@ -113,9 +113,9 @@ flowchart LR
   end
 
   subgraph Vercel["Vercel: mail.nullinbox.fun"]
-    NextAPI[Next.js /api mount of Hono]
-    HonoApp[Hono app from @nullinbox/server]
-    NextAPI --> HonoApp
+    NextAPI[Next.js route handlers under app/api]
+    ServerLib[Shared server modules in src/lib/server]
+    NextAPI --> ServerLib
   end
 
   subgraph Data
@@ -125,11 +125,11 @@ flowchart LR
 
   Rust -->|Bearer token| NextAPI
   NextUI -->|httpOnly cookie| NextAPI
-  HonoApp --> Turso
-  HonoApp --> Resend
+  ServerLib --> Turso
+  ServerLib --> Resend
 ```
 
-The native app talks to the API with a bearer token. The web app talks to the API through its own origin with an httpOnly cookie. Both reach the same Hono routes.
+The native app talks to the API with a bearer token. The web app talks to the API through its own origin with an httpOnly cookie. Both reach the same route handlers.
 
 ## Repository layout
 
@@ -153,12 +153,10 @@ nullinbox/
   apps/
     web/                  @nullinbox/web
       app/                Next.js App Router pages
-      app/api/[[...route]]/route.ts
+      app/api/            one route handler per endpoint
+      src/lib/server/     environment, Turso, Resend, password, token modules
       src/lib/web-client/ IndexedDB store and web MailClient
-  server/                 @nullinbox/server
-    src/create-app.ts     Hono routes
-    src/deps.ts           environment to dependencies
-    test/                 route and unit tests
+      test/server/        route and unit tests
 ```
 
 The desktop keeps its Vite entry at the repository root so the Tauri paths, `frontendDist`, and `devUrl` do not change. The workspace root is also the desktop package.
@@ -212,20 +210,17 @@ The provider order in both apps is `MailClientProvider`, then `ThemeProvider`, t
 sequenceDiagram
   participant U as User
   participant W as Web UI
-  participant N as Next /api
-  participant H as Hono app
+  participant N as Next API route
   participant T as Turso
   U->>W: username and password
   W->>N: POST /api/session
-  N->>H: POST /api/auth/login
-  H->>T: read user, verify hash
-  T-->>H: user row
-  H-->>N: token, expiresAt, domain, isAdmin
+  N->>T: read user, verify hash
+  T-->>N: user row
   N-->>W: Set-Cookie ni_session (httpOnly), auth status
   W->>W: store domain in IndexedDB config
   W->>N: GET /api/session
-  N->>H: GET /api/auth/me with bearer from cookie
-  H-->>N: id, username, isAdmin
+  N->>T: load user from the session
+  T-->>N: user row
   N-->>W: authenticated, domain, isAdmin
 ```
 
@@ -234,15 +229,12 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   participant W as Web UI
-  participant N as Next /api
-  participant H as Hono app
+  participant N as Next API route
   participant R as Resend
   loop every 30 s while visible
     W->>N: GET /api/mail/receiving?limit=100&after=cursor
-    N->>H: GET /api/mail/receiving with bearer from cookie
-    H->>R: list received mail
-    R-->>H: page
-    H-->>N: page
+    N->>R: list received mail
+    R-->>N: page
     N-->>W: page
     W->>W: filter against local accounts, store new messages
   end
@@ -255,15 +247,12 @@ sequenceDiagram
 sequenceDiagram
   participant U as User
   participant W as Web UI
-  participant N as Next /api
-  participant H as Hono app
+  participant N as Next API route
   participant R as Resend
   U->>W: compose and send
   W->>N: POST /api/mail/send
-  N->>H: POST /api/mail/send with bearer from cookie
-  H->>R: send from minted address
-  R-->>H: receipt id
-  H-->>N: receipt id
+  N->>R: send from minted address
+  R-->>N: receipt id
   N-->>W: receipt id
   W-->>U: sent confirmation
 ```
@@ -321,7 +310,7 @@ Phase 1, expand:
 
 - Workspace, shared client package, and shared UI package. Desktop loads the shared UI.
 - Native adapter over the `MailClient` interface.
-- Next.js app that mounts the Hono app at `/api`.
+- Next.js app that implements the API with route handlers under `app/api`.
 
 Phase 2, migrate:
 
@@ -332,7 +321,7 @@ Phase 2, migrate:
 
 Phase 3, contract:
 
-- Remove the legacy Hono Vercel entry and the old direct imports.
+- Remove the legacy Hono package, its Vercel entry, and the old direct imports.
 - Update repository docs.
 
 Phase 4, deployment and live verification, performed by the maintainer:
@@ -355,6 +344,8 @@ The Linear project `nullinbox` holds these tickets and their blocking edges.
 | JAS-111 | Keep the repository docs aligned with the web platform | None |
 | JAS-112 | Deploy the web app to Vercel at `mail.nullinbox.fun` | JAS-109, JAS-110, JAS-111 |
 | JAS-113 | Run live web and native verification on `mail.nullinbox.fun` | JAS-112 |
+
+JAS-105 and JAS-110 were completed with a pivot. The API started as a Hono app mounted at `/api`. It is now a set of native Next.js route handlers under `apps/web/app/api`, and the Hono package is gone. The shared server modules live in `apps/web/src/lib/server`.
 
 ## Verification
 
@@ -381,7 +372,7 @@ The checks that need the new deployment and are the stop point:
 
 - Browser-local mail is lost when site data is cleared. This matches the native reinstall behavior. Server-side sync is future work.
 - The web app polls only while the tab is open. The native app remains the background client.
-- The Hono app runs inside a Next route handler. The route needs the Node.js runtime because it uses `bcryptjs`, Turso, and the Resend fetch path.
+- The API route handlers need the Node.js runtime because they use `bcryptjs`, Turso, and the Resend fetch path.
 - Two implementations of the account logic exist, Rust for native and TypeScript for web. The `MailClient` interface keeps the UI shared. A shared word list and minting test keep the two implementations aligned.
 - The `mail` subdomain must not take the MX record. A wrong MX change would break receiving on the root domain.
 - The native app's stored API base changes. An installed build keeps the old base until it updates. The maintainer should keep the old origin reachable until native builds point at the new base.

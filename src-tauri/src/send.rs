@@ -1,4 +1,4 @@
-//! Compose and send through the authenticated Hono service. Owns outbound
+//! Compose and send through the authenticated API. Owns outbound
 //! sending. See docs/ARCHITECTURE.md, "Tauri command surface" and "Send and
 //! request error mapping".
 
@@ -6,10 +6,10 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::error::CmdError;
-use crate::hono;
+use crate::api;
 use crate::state::AppState;
 
-/// The payload of `send_email`: the Hono/Resend message id. Sent mail is never
+/// The payload of `send_email`: the Resend message id. Sent mail is never
 /// stored locally in v1.
 #[derive(Debug, Serialize)]
 pub struct SendReceipt {
@@ -17,7 +17,7 @@ pub struct SendReceipt {
 }
 
 /// Resolve the account's minted address, validate the recipient, and send
-/// through the authenticated Hono service with the stored session token. The
+/// through the authenticated API with the stored session token. The
 /// token and origin are read at call time and never leave Rust.
 ///
 /// Checks run in this order: the recipient (before any request), then the
@@ -38,7 +38,7 @@ pub async fn send_email(
     // across the request.
     let (from, token, origin) = resolve(state, account_id)?;
 
-    let id = hono::send(
+    let id = api::send(
         &state.http,
         &origin,
         &token,
@@ -64,7 +64,7 @@ fn validate_recipient(to: &str) -> Result<String, CmdError> {
     Ok(trimmed.to_string())
 }
 
-/// The account's `from` address, the session token, and the Hono origin. An
+/// The account's `from` address, the session token, and the API base. An
 /// unknown account is `account_not_found`; no stored session is `unauthorized`.
 fn resolve(state: &AppState, account_id: i64) -> Result<(String, String, String), CmdError> {
     let from = {
@@ -226,7 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn upstream_errors_are_mapped_from_the_send_path() {
-        // A Hono 401 (expired session) and a Hono 502 (Resend-side error) must
+        // A API 401 (expired session) and a API 502 (Resend-side error) must
         // surface as the documented native send codes.
         let cases: &[(u16, &str, &str)] = &[
             (401, r#"{"error":{"code":"unauthorized","message":"session expired"}}"#, "unauthorized"),

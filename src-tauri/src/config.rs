@@ -37,7 +37,7 @@ impl Theme {
 }
 
 /// The persisted config: the login domain, the admin flag, and the theme. The
-/// domain is set from a successful Hono login and used to mint local account
+/// domain is set from a successful API login and used to mint local account
 /// addresses; there is no client Resend credential. See docs/ARCHITECTURE.md,
 /// "Authentication flow".
 #[derive(Debug, Clone)]

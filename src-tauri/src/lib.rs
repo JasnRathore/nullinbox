@@ -2,7 +2,7 @@ mod accounts;
 mod config;
 mod db;
 mod error;
-mod hono;
+mod api;
 mod mail;
 mod poll;
 mod resend;
@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, State};
 use accounts::Account;
 use config::{AuthStatus, Settings};
 use error::CmdError;
-use hono::AdminUser;
+use api::AdminUser;
 use state::AppState;
 
 #[tauri::command]
@@ -26,7 +26,7 @@ fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
     config::auth_status(state.inner())
 }
 
-/// Log in against Hono, persist the returned session token, store the login
+/// Log in against API, persist the returned session token, store the login
 /// domain and admin flag, and start a poll. Returns the new auth status; the
 /// password is never stored. See docs/ARCHITECTURE.md, "Authentication flow".
 #[tauri::command]
@@ -37,7 +37,7 @@ async fn login(
     password: String,
 ) -> Result<AuthStatus, CmdError> {
     let response =
-        hono::login(&state.http, &state.api_base, &username, &password).await?;
+        api::login(&state.http, &state.api_base, &username, &password).await?;
     state.set_session(response.token)?;
     config::set_login(state.inner(), response.domain, response.is_admin)?;
     state.resume_polling();
@@ -111,7 +111,7 @@ async fn send_email(
     send::send_email(state.inner(), account_id, to, subject, html, text).await
 }
 
-/// The session token and Hono origin, for a command that needs both. A missing
+/// The session token and API base, for a command that needs both. A missing
 /// session is `unauthorized`, matching the other authenticated commands.
 fn session_context(state: &AppState) -> Result<(String, String), CmdError> {
     let token = state
@@ -138,7 +138,7 @@ fn finish_admin<T>(state: &AppState, result: Result<T, CmdError>) -> Result<T, C
 #[tauri::command]
 async fn admin_list_users(state: State<'_, AppState>) -> Result<Vec<AdminUser>, CmdError> {
     let (token, origin) = session_context(state.inner())?;
-    let result = hono::admin_list_users(&state.http, &origin, &token).await;
+    let result = api::admin_list_users(&state.http, &origin, &token).await;
     finish_admin(state.inner(), result)
 }
 
@@ -152,7 +152,7 @@ async fn admin_create_user(
 ) -> Result<AdminUser, CmdError> {
     let (token, origin) = session_context(state.inner())?;
     let result =
-        hono::admin_create_user(&state.http, &origin, &token, &username, &password, is_admin).await;
+        api::admin_create_user(&state.http, &origin, &token, &username, &password, is_admin).await;
     finish_admin(state.inner(), result)
 }
 
@@ -164,7 +164,7 @@ async fn admin_set_admin(
     is_admin: bool,
 ) -> Result<AdminUser, CmdError> {
     let (token, origin) = session_context(state.inner())?;
-    let result = hono::admin_set_admin(&state.http, &origin, &token, id, is_admin).await;
+    let result = api::admin_set_admin(&state.http, &origin, &token, id, is_admin).await;
     finish_admin(state.inner(), result)
 }
 
@@ -176,7 +176,7 @@ async fn admin_reset_password(
     password: String,
 ) -> Result<(), CmdError> {
     let (token, origin) = session_context(state.inner())?;
-    let result = hono::admin_reset_password(&state.http, &origin, &token, id, &password).await;
+    let result = api::admin_reset_password(&state.http, &origin, &token, id, &password).await;
     finish_admin(state.inner(), result)
 }
 
@@ -184,7 +184,7 @@ async fn admin_reset_password(
 #[tauri::command]
 async fn admin_delete_user(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
     let (token, origin) = session_context(state.inner())?;
-    let result = hono::admin_delete_user(&state.http, &origin, &token, id).await;
+    let result = api::admin_delete_user(&state.http, &origin, &token, id).await;
     finish_admin(state.inner(), result)
 }
 
@@ -193,7 +193,7 @@ async fn admin_delete_user(state: State<'_, AppState>, id: i64) -> Result<(), Cm
 #[tauri::command]
 async fn refresh_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
     let (token, origin) = session_context(state.inner())?;
-    let me = hono::me(&state.http, &origin, &token).await?;
+    let me = api::me(&state.http, &origin, &token).await?;
     config::set_admin(state.inner(), me.is_admin)?;
     config::auth_status(state.inner())
 }

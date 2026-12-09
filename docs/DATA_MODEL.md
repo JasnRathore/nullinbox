@@ -202,7 +202,7 @@ The web client applies the same foreign-mail rule as the native app. It lowercas
 
 ## User schema
 
-The native and web clients use the local stores above. The API in `server/` adds one Turso table for manually provisioned users.
+The native and web clients use the local stores above. The API in `apps/web` adds one Turso table for manually provisioned users.
 
 ```sql
 CREATE TABLE users (

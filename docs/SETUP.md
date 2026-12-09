@@ -6,7 +6,7 @@ Setup has three parts. An administrator configures the API and DNS once (Resend 
 
 ## 1. Set up the API and DNS
 
-The API is a Next.js app in `apps/web` deployed to Vercel with a Turso user store. It mounts the Hono app from `server/` at `/api`. It needs:
+The API is a Next.js app in `apps/web` deployed to Vercel with a Turso user store. The route handlers live under `app/api`, and the shared server modules live under `src/lib/server`. It needs:
 
 - A Resend account and a Full access (`full_access`) API key, so the service can both send mail and read received mail. A Sending access (`sending_access`) key is send-only and fails on the receiving endpoints.
 - A domain added to the Resend dashboard with its DKIM and SPF TXT records, so the service can send `from:` any address at that domain.
@@ -82,7 +82,7 @@ Resetting a bad client state: there is no API key in the client to reset. Log ou
 
 ## API environment
 
-The Next.js app in `apps/web` loads its local configuration from the root `.env`. That environment supplies `RESEND_KEY`, `DOMAIN`, `TURSO_URL`, and `TURSO_TOKEN`. It also needs a separate random `SESSION_SECRET` for signed sessions. Do not reuse `TURSO_TOKEN` as the signing secret. The offline unit tests use fakes and need none of these values. `server/.env.example` lists the names with no values, and [SERVER.md](SERVER.md) covers running and deploying the API.
+The Next.js app in `apps/web` loads its local configuration from the root `.env`. That environment supplies `RESEND_KEY`, `DOMAIN`, `TURSO_URL`, and `TURSO_TOKEN`. It also needs a separate random `SESSION_SECRET` for signed sessions. Do not reuse `TURSO_TOKEN` as the signing secret. The offline unit tests use fakes and need none of these values. `apps/web/.env.example` lists the names with no values, and [SERVER.md](SERVER.md) covers running and deploying the API.
 
 Keep `.env` out of version control. Documentation, tickets, logs, and client binaries must contain variable names only, never the values. Use the same names in Vercel when deploying the service.
 
