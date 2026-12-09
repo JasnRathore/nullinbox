@@ -340,6 +340,22 @@ Phase 4, deployment and live verification, performed by the maintainer:
 - Deploy `apps/web` to Vercel at `mail.nullinbox.fun`.
 - Run the live smoke tests for web and native.
 
+The Linear project `nullinbox` holds these tickets and their blocking edges.
+
+| Ticket | Work | Blocked by |
+| --- | --- | --- |
+| JAS-103 | Extract the shared client and UI packages and load them from the desktop app | None |
+| JAS-104 | Move the shared UI onto a `MailClient` seam and add the native adapter | JAS-103 |
+| JAS-105 | Scaffold the Next.js web app and mount the Hono API at `/api` | JAS-103 |
+| JAS-106 | Point the native client at `mail.nullinbox.fun/api` | JAS-105 |
+| JAS-107 | Add the httpOnly web session bridge | JAS-105 |
+| JAS-108 | Build the IndexedDB store and the web `MailClient` | JAS-103 |
+| JAS-109 | Render the shared mail UI in the Next.js web app | JAS-104, JAS-107, JAS-108 |
+| JAS-110 | Remove the legacy Hono Vercel entry and direct imports | JAS-105, JAS-107, JAS-106 |
+| JAS-111 | Keep the repository docs aligned with the web platform | None |
+| JAS-112 | Deploy the web app to Vercel at `mail.nullinbox.fun` | JAS-109, JAS-110, JAS-111 |
+| JAS-113 | Run live web and native verification on `mail.nullinbox.fun` | JAS-112 |
+
 ## Verification
 
 Each ticket carries its own check. The checks that do not need a deployment:
@@ -350,7 +366,7 @@ Each ticket carries its own check. The checks that do not need a deployment:
 - `npm test --workspace server` passes the route and unit tests.
 - `npm run build --workspace @nullinbox/web` passes the Next production build.
 - Unit tests cover the IndexedDB store, address minting, the foreign-mail filter, poll idempotency, and tombstones.
-- A Playwright smoke test covers web login, add account, empty mail list, and compose against a stubbed API.
+- A component smoke test with Testing Library and jsdom covers web login, add account, and the empty mail list against a fake `MailClient`.
 
 The checks that need the new deployment and are the stop point:
 
