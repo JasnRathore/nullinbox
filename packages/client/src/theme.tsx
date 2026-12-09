@@ -8,11 +8,8 @@ import {
   type ReactNode,
 } from "react";
 
-import {
-  getSettings,
-  setTheme as persistTheme,
-  type Theme,
-} from "@/lib/tauri";
+import { useMailClient } from "./mail-client";
+import type { Theme } from "./types";
 
 interface ThemeContextValue {
   /** The saved preference: system, light, or dark. */
@@ -37,13 +34,20 @@ function applyTheme(theme: Theme) {
   document.documentElement.classList.toggle("dark", dark);
 }
 
+/**
+ * The theme provider. It reads and persists the preference through the
+ * `MailClient`, so the same component serves the native and web apps. Mount it
+ * inside a `MailClientProvider`.
+ */
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const client = useMailClient();
   const [theme, setThemeState] = useState<Theme>("system");
 
   // Load the persisted preference once on mount.
   useEffect(() => {
     let active = true;
-    getSettings()
+    client
+      .getSettings()
       .then((settings) => {
         if (active) setThemeState(settings.theme);
       })
@@ -53,7 +57,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [client]);
 
   // Apply the theme and, while following the system, react to OS changes.
   useEffect(() => {
@@ -71,20 +75,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const previous = theme;
       setThemeState(next);
       try {
-        await persistTheme(next);
+        await client.setTheme(next);
       } catch (error) {
         setThemeState(previous);
         throw error;
       }
     },
-    [theme],
+    [theme, client],
   );
 
   const value = useMemo(() => ({ theme, setTheme }), [theme, setTheme]);
 
-  return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
-  );
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme(): ThemeContextValue {

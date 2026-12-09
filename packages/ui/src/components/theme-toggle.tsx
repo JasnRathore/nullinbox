@@ -1,9 +1,8 @@
 import { Icon } from "@iconify/react";
+import { useTheme, type Theme } from "@nullinbox/client";
 
-import { Button } from "@/components/ui/button";
-import { monitor, moon, sun } from "@/lib/icons";
-import { useTheme } from "@/lib/theme";
-import type { Theme } from "@/lib/tauri";
+import { Button } from "./ui/button";
+import { monitor, moon, sun } from "../lib/icons";
 
 const OPTIONS: { value: Theme; label: string; icon: typeof monitor }[] = [
   { value: "system", label: "Follow system theme", icon: monitor },

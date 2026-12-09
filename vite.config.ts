@@ -12,6 +12,12 @@ export default defineConfig(() => ({
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
+      "@nullinbox/client": fileURLToPath(
+        new URL("./packages/client/src/index.ts", import.meta.url),
+      ),
+      "@nullinbox/ui": fileURLToPath(
+        new URL("./packages/ui/src/index.ts", import.meta.url),
+      ),
     },
   },
 

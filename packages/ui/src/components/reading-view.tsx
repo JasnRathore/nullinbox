@@ -1,8 +1,8 @@
 import { Icon } from "@iconify/react";
+import type { AttachmentMeta, MessageFull } from "@nullinbox/client";
 
-import { Button } from "@/components/ui/button";
-import { arrowLeft, file, trash } from "@/lib/icons";
-import type { AttachmentMeta, MessageFull } from "@/lib/tauri";
+import { Button } from "./ui/button";
+import { arrowLeft, file, trash } from "../lib/icons";
 
 /** A short local rendering of the stored ISO 8601 timestamp. */
 function formatReceivedAt(value: string): string {
@@ -45,10 +45,10 @@ interface ReadingViewProps {
 }
 
 /**
- * A message's full content as a separate view. Sanitized HTML is rendered
- * as-is; the body was sanitized at storage in mail.rs, so it is not sanitized
- * again here. Plain text is the fallback. Attachments are metadata only. See
- * docs/DESIGN.md decisions 9, 12, and 13.
+ * A message's full content as a separate view. The HTML body is sanitized
+ * before it reaches this view; the native app sanitizes in Rust and the web app
+ * sanitizes in its browser store. Plain text is the fallback. Attachments are
+ * metadata only. See docs/DESIGN.md decisions 9, 12, and 13.
  */
 export function ReadingView({
   message,
@@ -163,8 +163,7 @@ export function ReadingView({
               {message.bodyHtml ? (
                 <div
                   className="max-w-full space-y-3 break-words text-sm leading-relaxed [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_hr]:border-border [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-3 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5"
-                  // The stored body_html is already sanitized in mail.rs, and
-                  // is deliberately not re-sanitized here. See decision 13.
+                  // The body is sanitized before it reaches this view. See decision 13.
                   dangerouslySetInnerHTML={{ __html: message.bodyHtml }}
                 />
               ) : message.bodyText ? (

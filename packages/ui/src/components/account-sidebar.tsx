@@ -1,9 +1,9 @@
 import { Icon } from "@iconify/react";
+import type { Account } from "@nullinbox/client";
 
-import { Button } from "@/components/ui/button";
-import { mail, plus, trash } from "@/lib/icons";
-import type { Account } from "@/lib/tauri";
-import { cn } from "@/lib/utils";
+import { Button } from "./ui/button";
+import { mail, plus, trash } from "../lib/icons";
+import { cn } from "../lib/utils";
 
 interface AccountSidebarProps {
   accounts: Account[];

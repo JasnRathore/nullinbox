@@ -1,17 +1,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Icon } from "@iconify/react";
-
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { close, paperPlane } from "@/lib/icons";
 import {
-  sendEmail,
+  useMailClient,
   type Account,
   type CmdError,
   type SendReceipt,
-} from "@/lib/tauri";
+} from "@nullinbox/client";
+
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Textarea } from "./ui/textarea";
+import { close, paperPlane } from "../lib/icons";
 
 interface ComposeDialogProps {
   open: boolean;
@@ -19,7 +19,7 @@ interface ComposeDialogProps {
   accounts: Account[];
   /** The account selected in the sidebar when compose opens. */
   defaultAccountId: number;
-  /** Called after a successful send, with the Hono/Resend receipt. */
+  /** Called after a successful send, with the provider receipt. */
   onSent: (receipt: SendReceipt) => void;
   /**
    * Called when a send is rejected with `unauthorized` (an expired session), so
@@ -73,10 +73,10 @@ export function bodyToHtml(body: string): string {
 
 /**
  * The compose dialog. Opened from the mail surface, it picks the sending
- * account and sends To, Subject, and a plain-text body through the Hono service
- * as the selected account's address. Sent mail is not stored. On an expired
- * session the shell returns to login and the draft is restored on the next
- * open, so nothing typed is lost. See docs/DESIGN.md decisions 8 and 16.
+ * account and sends To, Subject, and a plain-text body as the selected
+ * account's address. Sent mail is not stored. On an expired session the shell
+ * returns to login and the draft is restored on the next open, so nothing typed
+ * is lost. See docs/DESIGN.md decisions 8 and 16.
  */
 export function ComposeDialog({
   open,
@@ -86,6 +86,7 @@ export function ComposeDialog({
   onSessionExpired,
   onClose,
 }: ComposeDialogProps) {
+  const client = useMailClient();
   const [accountId, setAccountId] = useState(defaultAccountId);
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState("");
@@ -122,7 +123,13 @@ export function ComposeDialog({
     setError(null);
     setSending(true);
     try {
-      const receipt = await sendEmail(accountId, to, subject, bodyToHtml(body), body);
+      const receipt = await client.sendEmail(
+        accountId,
+        to,
+        subject,
+        bodyToHtml(body),
+        body,
+      );
       onSent(receipt);
     } catch (err) {
       const cmdError = err as CmdError;

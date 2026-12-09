@@ -1,29 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-
-import { ComposeDialog } from "@/components/compose";
-import { ConfirmDialog } from "@/components/confirm-dialog";
-import { AccountSidebar } from "@/components/layout/account-sidebar";
-import { ReadingView } from "@/components/layout/reading-view";
-import { Button } from "@/components/ui/button";
-import { mail, paperclip, paperPlane, plus, reload, shieldWarning, trash } from "@/lib/icons";
 import {
-  addAccount,
-  deleteAccount,
-  deleteMessage,
-  getMessage,
-  listAccounts,
-  listMessages,
-  markRead,
-  pollNow,
+  useMailClient,
   type Account,
   type CmdError,
   type MessageFull,
   type MessageSummary,
-  type PollAuthErrorPayload,
-} from "@/lib/tauri";
-import { cn } from "@/lib/utils";
+} from "@nullinbox/client";
+
+import { ComposeDialog } from "./compose";
+import { ConfirmDialog } from "./confirm-dialog";
+import { AccountSidebar } from "./account-sidebar";
+import { ReadingView } from "./reading-view";
+import { Button } from "./ui/button";
+import { mail, paperclip, paperPlane, plus, reload, shieldWarning, trash } from "../lib/icons";
+import { cn } from "../lib/utils";
 
 function messageOf(error: unknown, fallback: string): string {
   const message = (error as CmdError | undefined)?.message;
@@ -39,8 +30,8 @@ function formatReceivedAt(value: string): string {
 
 /**
  * The configured view: account sidebar on the left, the selected account's
- * mail list on the right. The list reloads on the `mail-refresh` event; a
- * `poll-auth-error` shows an attention banner until the next refresh. See
+ * mail list on the right. The list reloads on a completed poll; a poll auth
+ * failure shows an attention banner until the next refresh. See
  * docs/ARCHITECTURE.md, "Events".
  */
 export function MailView({
@@ -49,6 +40,7 @@ export function MailView({
   /** Returns the shell to the login state, e.g. after an expired send. */
   onSessionExpired: () => void;
 }) {
+  const client = useMailClient();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -93,7 +85,8 @@ export function MailView({
 
   useEffect(() => {
     let active = true;
-    listAccounts()
+    client
+      .listAccounts()
       .then((list) => {
         if (!active) return;
         setAccounts(list);
@@ -108,7 +101,7 @@ export function MailView({
     return () => {
       active = false;
     };
-  }, []);
+  }, [client]);
 
   // A sent confirmation is brief; clear it on its own.
   useEffect(() => {
@@ -128,7 +121,8 @@ export function MailView({
     setMessages([]);
     setMessagesLoading(true);
     setMessagesError(null);
-    listMessages(selectedId)
+    client
+      .listMessages(selectedId)
       .then((list) => {
         if (active) setMessages(list);
       })
@@ -141,65 +135,53 @@ export function MailView({
     return () => {
       active = false;
     };
-  }, [selectedId]);
+  }, [client, selectedId]);
 
   // Reload the list when the new selection differs from the one that was
   // current when the load started.
-  const reloadMessages = useCallback(async (accountId: number) => {
-    try {
-      const list = await listMessages(accountId);
-      if (selectedIdRef.current === accountId) {
-        setMessages(list);
-        setMessagesError(null);
+  const reloadMessages = useCallback(
+    async (accountId: number) => {
+      try {
+        const list = await client.listMessages(accountId);
+        if (selectedIdRef.current === accountId) {
+          setMessages(list);
+          setMessagesError(null);
+        }
+      } catch (err) {
+        if (selectedIdRef.current === accountId) {
+          setMessagesError(messageOf(err, "Could not load messages."));
+        }
       }
-    } catch (err) {
-      if (selectedIdRef.current === accountId) {
-        setMessagesError(messageOf(err, "Could not load messages."));
-      }
-    }
-  }, []);
+    },
+    [client],
+  );
 
   useEffect(() => {
-    let active = true;
-    let unlistenRefresh: UnlistenFn | undefined;
-    let unlistenAuth: UnlistenFn | undefined;
-
     // Subscribe to both events first, then ask for one cycle. The poll task
-    // runs at startup before this view mounts, so its `poll-auth-error` can be
+    // runs at startup before this view mounts, so its auth failure can be
     // dropped; this replay surfaces the current auth state on a cold start.
-    // `poll_now` is allowed while paused by design.
-    void Promise.all([
-      listen("mail-refresh", () => {
-        // A completed poll clears the attention banner.
-        setAuthError(null);
-        const accountId = selectedIdRef.current;
-        if (accountId != null) void reloadMessages(accountId);
-      }),
-      listen<PollAuthErrorPayload>("poll-auth-error", (event) => {
-        setAuthError(event.payload.message);
-      }),
-    ]).then(([refresh, auth]) => {
-      if (!active) {
-        refresh();
-        auth();
-        return;
-      }
-      unlistenRefresh = refresh;
-      unlistenAuth = auth;
-      if (!startupPolled.current) {
-        startupPolled.current = true;
-        void pollNow().catch(() => {
-          // A failed invoke surfaces nothing; the poll emits its own events.
-        });
-      }
+    const offRefresh = client.onMailRefresh(() => {
+      // A completed poll clears the attention banner.
+      setAuthError(null);
+      const accountId = selectedIdRef.current;
+      if (accountId != null) void reloadMessages(accountId);
+    });
+    const offAuth = client.onPollAuthError((payload) => {
+      setAuthError(payload.message);
     });
 
+    if (!startupPolled.current) {
+      startupPolled.current = true;
+      void client.pollNow().catch(() => {
+        // A failed poll surfaces through its own events.
+      });
+    }
+
     return () => {
-      active = false;
-      unlistenRefresh?.();
-      unlistenAuth?.();
+      offRefresh();
+      offAuth();
     };
-  }, [reloadMessages]);
+  }, [client, reloadMessages]);
 
   // Switching accounts leaves the reading view for the mail list.
   useEffect(() => {
@@ -218,12 +200,14 @@ export function MailView({
     setOpenMessage(null);
     setOpenMessageLoading(true);
     setOpenMessageError(null);
-    getMessage(openMessageId)
+    client
+      .getMessage(openMessageId)
       .then((full) => {
         if (!active) return;
         setOpenMessage(full);
         // Mark read on open; the list shows it read once the write succeeds.
-        void markRead(full.id, true)
+        void client
+          .markRead(full.id, true)
           .then(() => {
             setMessages((current) =>
               current.map((item) =>
@@ -244,13 +228,13 @@ export function MailView({
     return () => {
       active = false;
     };
-  }, [openMessageId]);
+  }, [client, openMessageId]);
 
   const handleAdd = useCallback(async () => {
     setError(null);
     setAdding(true);
     try {
-      const account = await addAccount();
+      const account = await client.addAccount();
       setAccounts((current) => [...current, account]);
       setSelectedId(account.id);
     } catch (err) {
@@ -258,16 +242,16 @@ export function MailView({
     } finally {
       setAdding(false);
     }
-  }, []);
+  }, [client]);
 
   const handleRefresh = useCallback(async () => {
     setMessagesError(null);
     try {
-      await pollNow();
+      await client.pollNow();
     } catch (err) {
       setMessagesError(messageOf(err, "Could not refresh mail."));
     }
-  }, []);
+  }, [client]);
 
   function handleSent() {
     const account = accounts.find((item) => item.id === selectedId);
@@ -285,7 +269,7 @@ export function MailView({
     setDeleting(true);
     setDeleteError(null);
     try {
-      await deleteAccount(pendingDelete.id);
+      await client.deleteAccount(pendingDelete.id);
       const remaining = accounts.filter((a) => a.id !== pendingDelete.id);
       setAccounts(remaining);
       if (selectedId === pendingDelete.id) {
@@ -315,7 +299,7 @@ export function MailView({
     setDeletingMessage(true);
     setDeleteMessageError(null);
     try {
-      await deleteMessage(id);
+      await client.deleteMessage(id);
       setMessages((current) => current.filter((item) => item.id !== id));
       // If the deleted message was open, return to the mail list.
       setOpenMessageId((current) => (current === id ? null : current));

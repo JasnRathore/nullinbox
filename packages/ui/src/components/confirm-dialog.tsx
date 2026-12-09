@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Button } from "./ui/button";
 
 interface ConfirmDialogProps {
   open: boolean;

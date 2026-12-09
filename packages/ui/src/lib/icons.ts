@@ -17,4 +17,3 @@ export { default as shieldWarning } from "@iconify-icons/coolicons/shield-warnin
 export { default as sun } from "@iconify-icons/coolicons/sun";
 export { default as trash } from "@iconify-icons/coolicons/trash";
 export { default as users } from "@iconify-icons/coolicons/users";
-

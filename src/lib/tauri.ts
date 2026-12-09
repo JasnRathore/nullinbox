@@ -1,94 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
+import type {
+  Account,
+  AdminUser,
+  AuthStatus,
+  MessageFull,
+  MessageSummary,
+  SendReceipt,
+  Settings,
+  Theme,
+} from "@nullinbox/client";
 
 /**
  * Typed wrappers over the Tauri command surface. Every command returns
  * `Result<T, CmdError>`, so a failed call rejects with a `CmdError`. See
  * docs/ARCHITECTURE.md, "Tauri command surface".
  */
-
-/** The wire shape of a command failure. */
-export interface CmdError {
-  code: string;
-  message: string;
-}
-
-/** The payload of `get_auth_status` and `login`. */
-export interface AuthStatus {
-  authenticated: boolean;
-  domain: string | null;
-  /** Whether the signed-in user is an admin; gates admin mode. */
-  isAdmin: boolean;
-}
-
-export type Theme = "system" | "light" | "dark";
-
-export interface Settings {
-  theme: Theme;
-}
-
-export interface Account {
-  id: number;
-  address: string;
-  name: string;
-  createdAt: string;
-}
-
-/** One row of the mail list for an account. See docs/DATA_MODEL.md. */
-export interface MessageSummary {
-  id: number;
-  accountId: number;
-  fromAddress: string;
-  subject: string | null;
-  receivedAt: string;
-  isRead: boolean;
-  hasAttachments: boolean;
-}
-
-/** One attachment's metadata. `id` is the Resend attachment id. */
-export interface AttachmentMeta {
-  id: string;
-  filename: string;
-  contentType: string | null;
-  contentDisposition: string | null;
-  contentId: string | null;
-  size: number | null;
-}
-
-/** A message's full content: the summary plus its body and attachments. */
-export interface MessageFull extends MessageSummary {
-  toAddress: string;
-  recipients: string[];
-  cc: string | null;
-  bcc: string | null;
-  bodyText: string | null;
-  bodyHtml: string | null;
-  attachments: AttachmentMeta[];
-}
-
-/** The payload of the `mail-refresh` event. */
-export interface MailRefreshPayload {
-  accountId: number | null;
-  newMessages: number;
-}
-
-/** The payload of the `poll-auth-error` event. */
-export interface PollAuthErrorPayload {
-  code: "invalid_api_key" | "forbidden" | "session_expired";
-  message: string;
-}
-
-/** The payload of a successful `send_email`: the Hono/Resend message id. */
-export interface SendReceipt {
-  id: string;
-}
-
-/** One user row from the admin endpoints. */
-export interface AdminUser {
-  id: number;
-  username: string;
-  isAdmin: boolean;
-  createdAt: string;
-}
+export type * from "@nullinbox/client";
 
 /** Whether a session is active, and the effective mail domain. */
 export function getAuthStatus(): Promise<AuthStatus> {
@@ -96,9 +23,9 @@ export function getAuthStatus(): Promise<AuthStatus> {
 }
 
 /**
- * Log in against the Hono service. Resolves to the new auth status; the
- * returned session token is stored in the OS credential store by the backend
- * and is never returned to the frontend.
+ * Log in against the API. Resolves to the new auth status; the returned session
+ * token is stored in the OS credential store by the backend and is never
+ * returned to the frontend.
  */
 export function login(username: string, password: string): Promise<AuthStatus> {
   return invoke<AuthStatus>("login", { username, password });
@@ -158,10 +85,10 @@ export function pollNow(): Promise<void> {
 }
 
 /**
- * Send a message from the chosen account through the Hono service. `html` is
- * the rendered body and `text` the plain-text fallback. Resolves to the
- * Hono/Resend receipt; sent mail is not stored locally. An expired session
- * rejects with `unauthorized`.
+ * Send a message from the chosen account through the API. `html` is the
+ * rendered body and `text` the plain-text fallback. Resolves to the provider
+ * receipt; sent mail is not stored locally. An expired session rejects with
+ * `unauthorized`.
  */
 export function sendEmail(
   accountId: number,
@@ -183,15 +110,12 @@ export function refreshAuthStatus(): Promise<AuthStatus> {
   return invoke<AuthStatus>("refresh_auth_status");
 }
 
-/**
- * List every user, for the admin panel. Requires an admin session; a session
- * that is not admin rejects with `forbidden`.
- */
+/** List every user, for the admin panel. Requires an admin session. */
 export function adminListUsers(): Promise<AdminUser[]> {
   return invoke<AdminUser[]>("admin_list_users");
 }
 
-/** Create a user with a password and optional admin flag. Rejects `username_taken`. */
+/** Create a user with a password and optional admin flag. */
 export function adminCreateUser(
   username: string,
   password: string,
@@ -200,17 +124,17 @@ export function adminCreateUser(
   return invoke<AdminUser>("admin_create_user", { username, password, isAdmin });
 }
 
-/** Grant or revoke admin for a user. Rejects `cannot_demote_self` for the admin's own row. */
+/** Grant or revoke admin for a user. */
 export function adminSetAdmin(id: number, isAdmin: boolean): Promise<AdminUser> {
   return invoke<AdminUser>("admin_set_admin", { id, isAdmin });
 }
 
-/** Reset a user's password. Rejects `user_not_found` for an unknown id. */
+/** Reset a user's password. */
 export function adminResetPassword(id: number, password: string): Promise<void> {
   return invoke<void>("admin_reset_password", { id, password });
 }
 
-/** Permanently delete a user. Rejects `cannot_delete_self` for the admin's own row. */
+/** Permanently delete a user. */
 export function adminDeleteUser(id: number): Promise<void> {
   return invoke<void>("admin_delete_user", { id });
 }

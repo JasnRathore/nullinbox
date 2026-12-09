@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Icon } from "@iconify/react";
+import { useMailClient, type AdminUser, type CmdError } from "@nullinbox/client";
 
-import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { close, key, plus, shield, trash, users as usersIcon } from "@/lib/icons";
-import {
-  adminCreateUser,
-  adminDeleteUser,
-  adminListUsers,
-  adminResetPassword,
-  adminSetAdmin,
-  type AdminUser,
-  type CmdError,
-} from "@/lib/tauri";
+import { ConfirmDialog } from "./confirm-dialog";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { close, key, plus, shield, trash, users as usersIcon } from "../lib/icons";
 
 interface AdminPanelProps {
   open: boolean;
@@ -48,6 +40,7 @@ export function AdminPanel({
   onForbidden,
   onSessionExpired,
 }: AdminPanelProps) {
+  const client = useMailClient();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -97,14 +90,14 @@ export function AdminPanel({
     setLoading(true);
     setLoadError(null);
     try {
-      const list = await adminListUsers();
+      const list = await client.adminListUsers();
       setUsers(list);
     } catch (err) {
       handleError(err, "Could not load users.", setLoadError);
     } finally {
       setLoading(false);
     }
-  }, [handleError]);
+  }, [client, handleError]);
 
   // Load the list each time the panel opens, and reset any in-progress form.
   useEffect(() => {
@@ -138,7 +131,7 @@ export function AdminPanel({
     setCreateError(null);
     setCreating(true);
     try {
-      const created = await adminCreateUser(
+      const created = await client.adminCreateUser(
         createUsername.trim(),
         createPassword,
         createIsAdmin,
@@ -158,7 +151,7 @@ export function AdminPanel({
     setActionError(null);
     setRowBusy(user.id);
     try {
-      const updated = await adminSetAdmin(user.id, !user.isAdmin);
+      const updated = await client.adminSetAdmin(user.id, !user.isAdmin);
       setUsers((current) =>
         current.map((row) => (row.id === updated.id ? updated : row)),
       );
@@ -181,7 +174,7 @@ export function AdminPanel({
     setResetting(true);
     setResetError(null);
     try {
-      await adminResetPassword(resetFor.id, resetPassword);
+      await client.adminResetPassword(resetFor.id, resetPassword);
       setResetFor(null);
       setResetPassword("");
     } catch (err) {
@@ -197,7 +190,7 @@ export function AdminPanel({
     setDeleting(true);
     setDeleteError(null);
     try {
-      await adminDeleteUser(id);
+      await client.adminDeleteUser(id);
       setUsers((current) => current.filter((row) => row.id !== id));
       setPendingDelete(null);
     } catch (err) {
