@@ -250,8 +250,10 @@ routes.
 
 The maintainer performs the deployment; this repository does not deploy.
 
-1. Create a Vercel project and set its **Root Directory** to `apps/web`. Vercel
-   detects Next.js and builds the web app and the mounted API.
+1. Create a Vercel project and set its **Root Directory** to `apps/web`. Set the
+   **Framework Preset** to **Next.js**. The committed `apps/web/vercel.json`
+   pins the framework too, so a project that was created for the old Hono
+   deployment does not run the Hono builder and fail with `No entrypoint found`.
 2. Add the custom domain `mail.nullinbox.fun`. Point its DNS record at Vercel.
    Keep the Resend DKIM, SPF, and MX records on `nullinbox.fun`.
 3. Add these environment variables in the project settings, with production
