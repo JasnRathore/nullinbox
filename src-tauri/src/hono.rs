@@ -10,21 +10,23 @@ use serde::{Deserialize, Serialize};
 use crate::error::CmdError;
 use crate::resend::{FetchError, ReceivedEmail, ReceivedList, RetryClass};
 
-/// The production Hono origin. Overridden by `HONO_ORIGIN` when set.
-pub const DEFAULT_ORIGIN: &str = "https://www.nullinbox.fun";
+/// The production API base. The web app and API live on the `mail` subdomain;
+/// the mail domain stays `nullinbox.fun`. Overridden by `NULLINBOX_API_BASE`
+/// when set.
+pub const DEFAULT_API_BASE: &str = "https://mail.nullinbox.fun/api";
 
 /// Sent on every request.
 const USER_AGENT: &str = concat!("nullinbox/", env!("CARGO_PKG_VERSION"));
 
-/// The effective Hono origin: the trimmed `HONO_ORIGIN` environment override
-/// when set and non-empty, else [`DEFAULT_ORIGIN`]. A trailing slash is
-/// stripped so callers can join paths unconditionally.
-pub fn origin() -> String {
-    std::env::var("HONO_ORIGIN")
+/// The effective API base: the trimmed `NULLINBOX_API_BASE` environment
+/// override when set and non-empty, else [`DEFAULT_API_BASE`]. A trailing slash
+/// is stripped so callers can join paths unconditionally.
+pub fn api_base() -> String {
+    std::env::var("NULLINBOX_API_BASE")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_ORIGIN.to_string())
+        .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
         .trim_end_matches('/')
         .to_string()
 }
@@ -1016,19 +1018,19 @@ mod tests {
     }
 
     #[test]
-    fn origin_defaults_and_reads_the_override() {
+    fn api_base_defaults_and_reads_the_override() {
         // The env var is process-global, so exercise both branches through the
         // helper the implementation uses rather than mutating the environment.
         let resolved = |raw: Option<&str>| {
             raw.map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| DEFAULT_ORIGIN.to_string())
+                .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
                 .trim_end_matches('/')
                 .to_string()
         };
-        assert_eq!(resolved(None), DEFAULT_ORIGIN);
-        assert_eq!(resolved(Some("")), DEFAULT_ORIGIN);
-        assert_eq!(resolved(Some("  ")), DEFAULT_ORIGIN);
+        assert_eq!(resolved(None), DEFAULT_API_BASE);
+        assert_eq!(resolved(Some("")), DEFAULT_API_BASE);
+        assert_eq!(resolved(Some("  ")), DEFAULT_API_BASE);
         assert_eq!(resolved(Some("https://staging.example.com/")), "https://staging.example.com");
     }
 }

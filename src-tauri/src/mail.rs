@@ -368,7 +368,7 @@ fn load_poll_context(state: &AppState) -> Result<PollContext, FetchError> {
 
     Ok(PollContext {
         token,
-        origin: state.hono_origin.clone(),
+        origin: state.api_base.clone(),
         accounts,
     })
 }
@@ -787,7 +787,7 @@ mod tests {
             theme: Theme::System,
             is_admin: false,
         };
-        let state = AppState::with_hono_origin(conn, config, base_url.to_string());
+        let state = AppState::with_api_base(conn, config, base_url.to_string());
         state.set_session("test-session".to_string()).unwrap();
         state
     }

@@ -86,7 +86,7 @@ fn resolve(state: &AppState, account_id: i64) -> Result<(String, String, String)
         .token()
         .ok_or_else(|| CmdError::unauthorized("no active session"))?;
 
-    Ok((from, token, state.hono_origin.clone()))
+    Ok((from, token, state.api_base.clone()))
 }
 
 #[cfg(test)]
@@ -109,7 +109,7 @@ mod tests {
             theme: Theme::System,
             is_admin: false,
         };
-        let state = AppState::with_hono_origin(conn, config, origin.to_string());
+        let state = AppState::with_api_base(conn, config, origin.to_string());
         state.set_session("test-session".to_string()).unwrap();
         state
     }

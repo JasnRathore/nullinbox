@@ -37,7 +37,7 @@ async fn login(
     password: String,
 ) -> Result<AuthStatus, CmdError> {
     let response =
-        hono::login(&state.http, &state.hono_origin, &username, &password).await?;
+        hono::login(&state.http, &state.api_base, &username, &password).await?;
     state.set_session(response.token)?;
     config::set_login(state.inner(), response.domain, response.is_admin)?;
     state.resume_polling();
@@ -117,7 +117,7 @@ fn session_context(state: &AppState) -> Result<(String, String), CmdError> {
     let token = state
         .token()
         .ok_or_else(|| CmdError::unauthorized("no active session"))?;
-    Ok((token, state.hono_origin.clone()))
+    Ok((token, state.api_base.clone()))
 }
 
 /// A `forbidden` from an admin endpoint means the signed-in user is not (or is

@@ -24,8 +24,8 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     pub config: Mutex<Config>,
     pub http: reqwest::Client,
-    /// The Hono origin used by the login, receiving, and send paths.
-    pub hono_origin: String,
+    /// The API base used by the login, receiving, and send paths.
+    pub api_base: String,
     /// The signed session token, mirrored from the session store. Never the
     /// password.
     session_token: Mutex<Option<String>>,
@@ -46,11 +46,11 @@ impl AppState {
         Self::with_session_store(db, config, Box::new(InMemorySessionStore::new()))
     }
 
-    /// Build state whose Hono origin points at `origin`, for tests that exercise
+    /// Build state whose API base points at `origin`, for tests that exercise
     /// the login, receiving, and send paths against a local mock server. The
     /// session store is in memory.
     #[cfg(test)]
-    pub fn with_hono_origin(db: Connection, config: Config, origin: String) -> Self {
+    pub fn with_api_base(db: Connection, config: Config, origin: String) -> Self {
         Self::with_stores(db, config, origin, Box::new(InMemorySessionStore::new()))
     }
 
@@ -61,7 +61,7 @@ impl AppState {
         config: Config,
         session_store: Box<dyn SessionStore>,
     ) -> Self {
-        Self::with_stores(db, config, hono::origin(), session_store)
+        Self::with_stores(db, config, hono::api_base(), session_store)
     }
 
     /// The full constructor: every injectable piece of state is supplied here,
@@ -69,7 +69,7 @@ impl AppState {
     pub fn with_stores(
         db: Connection,
         config: Config,
-        hono_origin: String,
+        api_base: String,
         session_store: Box<dyn SessionStore>,
     ) -> Self {
         let http = reqwest::Client::builder()
@@ -80,7 +80,7 @@ impl AppState {
             db: Mutex::new(db),
             config: Mutex::new(config),
             http,
-            hono_origin,
+            api_base,
             session_token: Mutex::new(None),
             session_store,
             poll_running: AtomicBool::new(false),
