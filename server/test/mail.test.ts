@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { UpstreamError } from "../src/errors.js";
-import { appWith, seededDeps, TEST_ENV, tokenFor } from "./helpers.js";
-import type { Seeded } from "./helpers.js";
+import { UpstreamError } from "../src/errors";
+import { appWith, seededDeps, TEST_ENV, tokenFor } from "./helpers";
+import type { Seeded } from "./helpers";
 
 const PAGE = {
   object: "list",

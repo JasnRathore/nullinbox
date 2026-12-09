@@ -1,0 +1,6 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "../../../packages/ui/src/styles/theme.css";
+
+/* Scan the shared component package for the classes it uses. */
+@source "../../../packages/ui/src";

@@ -3,11 +3,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve, type ServerType } from "@hono/node-server";
 import { config } from "dotenv";
-import { createApp } from "../src/create-app.js";
-import { createDeps } from "../src/deps.js";
-import { hashPassword } from "../src/password.js";
-import { envSecrets, redactSecrets } from "../src/secrets.js";
-import type { Deps } from "../src/types.js";
+import { createApp } from "../src/create-app";
+import { createDeps } from "../src/deps";
+import { hashPassword } from "../src/password";
+import { envSecrets, redactSecrets } from "../src/secrets";
+import type { Deps } from "../src/types";
 
 // Local end-to-end check. It boots the real Hono server, provisions a throwaway
 // user in the real Turso database, and drives login, receiving, and sending over

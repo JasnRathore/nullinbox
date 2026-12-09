@@ -1,11 +1,11 @@
-import { UpstreamError } from "./errors.js";
+import { UpstreamError } from "./errors";
 import type {
   Env,
   Json,
   ReceivingListParams,
   ResendClient,
   SendInput,
-} from "./types.js";
+} from "./types";
 
 const DEFAULT_BASE_URL = "https://api.resend.com";
 const REQUEST_TIMEOUT_MS = 15_000;

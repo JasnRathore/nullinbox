@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { hashPassword } from "../src/password.js";
-import { appWith, login, seededDeps, tokenFor } from "./helpers.js";
-import type { Seeded } from "./helpers.js";
+import { hashPassword } from "../src/password";
+import { appWith, login, seededDeps, tokenFor } from "./helpers";
+import type { Seeded } from "./helpers";
 
 const CREATED_AT = "2026-01-01T00:00:00.000Z";
 

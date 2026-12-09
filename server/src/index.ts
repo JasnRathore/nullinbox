@@ -1,7 +1,7 @@
 import { Hono } from "hono";
-import { createApp } from "./create-app.js";
-import { createDeps } from "./deps.js";
-import type { Deps } from "./types.js";
+import { createApp } from "./create-app";
+import { createDeps } from "./deps";
+import type { Deps } from "./types";
 
 /**
  * Vercel entry point. Vercel's Hono preset imports this module and serves the

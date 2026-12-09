@@ -1,6 +1,6 @@
 import { createClient } from "@libsql/client/web";
 import type { Client, Row } from "@libsql/client/web";
-import type { Env, UserRow, UserStore } from "./types.js";
+import type { Env, UserRow, UserStore } from "./types";
 
 /**
  * The `users` table. This matches the user schema in docs/DATA_MODEL.md: a

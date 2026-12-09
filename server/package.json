@@ -1,9 +1,12 @@
 {
-  "name": "nullinbox-server",
+  "name": "@nullinbox/server",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Authenticated Hono proxy for nullinbox. Proxies Resend, stores users in Turso.",
+  "description": "Authenticated proxy for nullinbox. Proxies Resend, stores users in Turso.",
+  "exports": {
+    ".": "./src/library.ts"
+  },
   "engines": {
     "node": ">=20"
   },

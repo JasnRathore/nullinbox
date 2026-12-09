@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseEnv } from "../src/env.js";
-import { ConfigError } from "../src/errors.js";
+import { parseEnv } from "../src/env";
+import { ConfigError } from "../src/errors";
 
 const VALID = {
   RESEND_KEY: "re_abc123",

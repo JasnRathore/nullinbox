@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { appWith, makeDeps, TEST_ENV, FakeUserStore } from "./helpers.js";
-import { createApp } from "../src/create-app.js";
-import { createDeps } from "../src/deps.js";
+import { appWith, makeDeps, TEST_ENV, FakeUserStore } from "./helpers";
+import { createApp } from "../src/create-app";
+import { createDeps } from "../src/deps";
 
 describe("GET /health", () => {
   it("reports ok when Turso is reachable", async () => {
