@@ -7,6 +7,8 @@ export { default as check } from "@iconify-icons/coolicons/check";
 export { default as chevronDown } from "@iconify-icons/coolicons/chevron-down";
 export { default as chevronRight } from "@iconify-icons/coolicons/chevron-right";
 export { default as close } from "@iconify-icons/coolicons/close";
+export { default as copy } from "@iconify-icons/coolicons/copy";
+export { default as copyCheck } from "@iconify-icons/coolicons/copy-check";
 export { default as file } from "@iconify-icons/coolicons/file";
 export { default as filter } from "@iconify-icons/coolicons/filter";
 export { default as inbox } from "@iconify-icons/coolicons/inbox";

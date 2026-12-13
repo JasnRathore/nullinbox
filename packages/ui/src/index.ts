@@ -19,6 +19,7 @@ export * from "./components/reading-view";
 export * from "./components/search-view";
 export * from "./components/theme-toggle";
 
+export * from "./lib/clipboard";
 export * from "./lib/format";
 export * from "./lib/icons";
 export * from "./lib/labels";

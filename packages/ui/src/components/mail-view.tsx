@@ -21,6 +21,8 @@ import { SearchView } from "./search-view";
 import {
   archive,
   chevronDown,
+  copy,
+  copyCheck,
   file,
   filter as filterIcon,
   inbox,
@@ -35,6 +37,7 @@ import {
   shieldWarning,
   star,
 } from "../lib/icons";
+import { copyText } from "../lib/clipboard";
 import { formatListTime, groupByDay, senderName } from "../lib/format";
 import { LABEL_CHIP } from "../lib/labels";
 import { useIsDesktop } from "../lib/use-media";
@@ -622,6 +625,7 @@ export function MailView({
                 <h1 className="text-[15px] font-semibold text-nm-ink-strong">
                   {MAILBOX_TITLE[mailbox]}
                 </h1>
+                <CopyAddressButton address={selected?.address ?? null} />
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -839,6 +843,36 @@ export function MailView({
         }}
       />
     </div>
+  );
+}
+
+/** A quiet button that copies the current account's address to the clipboard. */
+function CopyAddressButton({ address }: { address: string | null }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  if (!address) return null;
+
+  return (
+    <button
+      type="button"
+      aria-label={`Copy ${address}`}
+      title={copied ? "Copied" : `Copy ${address}`}
+      onClick={() => {
+        void copyText(address).then((ok) => {
+          if (ok) setCopied(true);
+        });
+      }}
+      className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] text-nm-ink-3 transition-colors hover:bg-nm-hover hover:text-nm-ink"
+    >
+      <Icon icon={copied ? copyCheck : copy} className="size-3.5" />
+      {copied ? <span>Copied</span> : null}
+    </button>
   );
 }
 
@@ -1070,7 +1104,7 @@ function MobileInbox({
       </div>
 
       {selected ? (
-        <div className="shrink-0 px-4 pb-2">
+        <div className="flex shrink-0 items-center gap-1.5 px-4 pb-2">
           <button
             type="button"
             onClick={onOpenAccounts}
@@ -1080,6 +1114,7 @@ function MobileInbox({
             <span className="max-w-[10rem] truncate">{selected.name}</span>
             <Icon icon={chevronDown} className="size-3.5 text-nm-ink-3" />
           </button>
+          <CopyAddressButton address={selected.address} />
         </div>
       ) : null}
 
