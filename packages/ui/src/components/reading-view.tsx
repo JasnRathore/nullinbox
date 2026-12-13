@@ -173,7 +173,7 @@ export function ReadingView({
             </p>
           </div>
         ) : message ? (
-          <article className="mx-auto w-full max-w-[760px] px-5 py-6 md:px-10">
+          <article className="w-full max-w-[900px] px-6 py-5">
             <div className="flex items-start gap-3">
               <MailAvatar
                 seed={senderName(message.fromAddress)}
@@ -233,7 +233,7 @@ export function ReadingView({
             <div className="mt-6 border-t border-nm-line pt-6">
               {message.bodyHtml ? (
                 <div
-                  className="max-w-full space-y-3 break-words text-[15.5px] leading-[1.72] text-nm-ink [&_a]:text-nm-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-nm-line [&_blockquote]:pl-3 [&_blockquote]:text-nm-ink-2 [&_code]:rounded [&_code]:bg-nm-field [&_code]:px-1 [&_h1]:text-[19px] [&_h1]:font-semibold [&_h2]:text-[17px] [&_h2]:font-semibold [&_hr]:border-nm-line [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-3 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-nm-field [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-nm-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-nm-line [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5"
+                  className="min-w-0 max-w-full space-y-3 break-words [overflow-wrap:anywhere] text-[15.5px] leading-[1.72] text-nm-ink [&_a]:text-nm-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-nm-line [&_blockquote]:pl-3 [&_blockquote]:text-nm-ink-2 [&_code]:rounded [&_code]:bg-nm-field [&_code]:px-1 [&_h1]:text-[19px] [&_h1]:font-semibold [&_h2]:text-[17px] [&_h2]:font-semibold [&_hr]:border-nm-line [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-3 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-nm-field [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-nm-line [&_td]:px-2 [&_td]:py-1 [&_td]:break-words [&_th]:border [&_th]:border-nm-line [&_th]:px-2 [&_th]:py-1 [&_th]:break-words [&_ul]:list-disc [&_ul]:pl-5"
                   // The body is sanitized before it reaches this view. See decision 13.
                   dangerouslySetInnerHTML={{ __html: message.bodyHtml }}
                 />
@@ -277,11 +277,11 @@ export function ReadingView({
       </div>
 
       {message ? (
-        <div className="shrink-0 border-t border-nm-line px-5 py-3 md:px-10">
+        <div className="shrink-0 border-t border-nm-line px-6 py-3">
           <button
             type="button"
             onClick={() => onReply(message)}
-            className="mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-lg border border-nm-line-2 bg-nm-field px-3.5 py-2.5 text-left text-[13.5px] text-nm-ink-3 transition-colors hover:border-nm-ink-3"
+            className="flex w-full max-w-[900px] items-center gap-2 rounded-lg border border-nm-line-2 bg-nm-field px-3.5 py-2.5 text-left text-[13.5px] text-nm-ink-3 transition-colors hover:border-nm-ink-3"
           >
             <Icon icon={paperPlane} className="size-4 shrink-0" />
             <span className="flex-1 truncate">Reply to {senderName(message.fromAddress)}</span>
