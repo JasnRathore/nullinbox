@@ -4,7 +4,9 @@
 //! docs/ARCHITECTURE.md, "Authenticated service", and docs/WEB_PLATFORM.md.
 
 use reqwest::Method;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
 
 use crate::accounts::Account;
 use crate::error::CmdError;
@@ -18,6 +20,18 @@ pub struct Label {
     pub id: i64,
     pub name: String,
     pub color: String,
+}
+
+/// A saved draft. Serializes camelCase to match the web `Draft` type.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub id: i64,
+    pub account_id: i64,
+    pub to_address: String,
+    pub subject: String,
+    pub body_text: String,
+    pub updated_at: String,
 }
 
 /// The `POST /mail/sync` response.
@@ -74,6 +88,7 @@ fn map_error(status: u16, body: &str) -> CmdError {
         Some("message_not_found") => CmdError::message_not_found(message),
         Some("invalid_request") => CmdError::invalid_request(message),
         Some("address_taken") => CmdError::new("address_taken", message),
+        Some("draft_not_found") => CmdError::new("draft_not_found", message),
         _ => CmdError::unexpected_error(message),
     }
 }
@@ -117,17 +132,84 @@ fn parse<T: for<'de> Deserialize<'de>>(body: &str, what: &str) -> Result<T, CmdE
         .map_err(|e| CmdError::unexpected_error(format!("malformed {what} response: {e}")))
 }
 
+/// Read one cached JSON response. A missing or corrupt row is simply `None`.
+fn load_cache<T: DeserializeOwned>(state: &AppState, key: &str) -> Option<T> {
+    let conn = state.db.lock().ok()?;
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM response_cache WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()?;
+    value.and_then(|json| serde_json::from_str(&json).ok())
+}
+
+/// Persist one JSON response for offline reads. A cache failure never surfaces.
+fn save_cache<T: Serialize>(state: &AppState, key: &str, value: &T) {
+    let Ok(json) = serde_json::to_string(value) else {
+        return;
+    };
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            "INSERT INTO response_cache (key, value, updated_at)
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             ON CONFLICT(key) DO UPDATE SET
+               value = excluded.value, updated_at = excluded.updated_at",
+            params![key, json],
+        );
+    }
+}
+
+/// Delete every cached response whose key starts with `prefix`.
+fn clear_cache_prefix(state: &AppState, prefix: &str) {
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            "DELETE FROM response_cache WHERE key LIKE ?1",
+            params![format!("{prefix}%")],
+        );
+    }
+}
+
+/// Run an authenticated fetch, writing its result to the cache. A network
+/// failure falls back to the last cached value so the client stays usable
+/// offline; every other error is returned unchanged.
+async fn with_cache<T, F>(state: &AppState, key: &str, fetch: F) -> Result<T, CmdError>
+where
+    T: Serialize + DeserializeOwned,
+    F: std::future::Future<Output = Result<T, CmdError>>,
+{
+    match fetch.await {
+        Ok(value) => {
+            save_cache(state, key, &value);
+            Ok(value)
+        }
+        Err(error) => {
+            if error.code == "network_error" {
+                if let Some(cached) = load_cache(state, key) {
+                    return Ok(cached);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
 /// `GET /mail/accounts`.
 pub async fn list_accounts(state: &AppState) -> Result<Vec<Account>, CmdError> {
-    #[derive(Deserialize)]
-    struct Response {
-        accounts: Vec<Account>,
-    }
-    let (status, body) = call(state, Method::GET, "/mail/accounts", None).await?;
-    if !(200..300).contains(&status) {
-        return Err(map_error(status, &body));
-    }
-    Ok(parse::<Response>(&body, "account list")?.accounts)
+    with_cache(state, "accounts", async {
+        #[derive(Deserialize)]
+        struct Response {
+            accounts: Vec<Account>,
+        }
+        let (status, body) = call(state, Method::GET, "/mail/accounts", None).await?;
+        if !(200..300).contains(&status) {
+            return Err(map_error(status, &body));
+        }
+        Ok(parse::<Response>(&body, "account list")?.accounts)
+    })
+    .await
 }
 
 /// `POST /mail/accounts`: mint a fresh address on the server.
@@ -136,7 +218,9 @@ pub async fn create_account(state: &AppState) -> Result<Account, CmdError> {
     if !(200..300).contains(&status) {
         return Err(map_error(status, &body));
     }
-    parse::<Account>(&body, "account create")
+    let account = parse::<Account>(&body, "account create")?;
+    clear_cache_prefix(state, "accounts");
+    Ok(account)
 }
 
 /// `POST /mail/accounts/import`: adopt an existing minted address.
@@ -155,34 +239,51 @@ pub async fn delete_account(state: &AppState, id: i64) -> Result<(), CmdError> {
     if !(200..300).contains(&status) {
         return Err(map_error(status, &body));
     }
+    clear_cache_prefix(state, "accounts");
+    clear_cache_prefix(state, &format!("messages:{id}:"));
     Ok(())
 }
 
-/// `GET /mail/accounts/:id/messages`.
+/// `GET /mail/accounts/:id/messages?mailbox=...`.
 pub async fn list_messages(
     state: &AppState,
     account_id: i64,
+    mailbox: Option<&str>,
 ) -> Result<Vec<MessageSummary>, CmdError> {
-    #[derive(Deserialize)]
-    struct Response {
-        messages: Vec<MessageSummary>,
-    }
-    let (status, body) =
-        call(state, Method::GET, &format!("/mail/accounts/{account_id}/messages"), None).await?;
-    if !(200..300).contains(&status) {
-        return Err(map_error(status, &body));
-    }
-    Ok(parse::<Response>(&body, "message list")?.messages)
+    let mailbox = mailbox.filter(|value| !value.is_empty()).unwrap_or("inbox");
+    let key = format!("messages:{account_id}:{mailbox}");
+    with_cache(state, &key, async {
+        #[derive(Deserialize)]
+        struct Response {
+            messages: Vec<MessageSummary>,
+        }
+        let (status, body) = call(
+            state,
+            Method::GET,
+            &format!("/mail/accounts/{account_id}/messages?mailbox={mailbox}"),
+            None,
+        )
+        .await?;
+        if !(200..300).contains(&status) {
+            return Err(map_error(status, &body));
+        }
+        Ok(parse::<Response>(&body, "message list")?.messages)
+    })
+    .await
 }
 
 /// `GET /mail/messages/:id`, with the stored HTML sanitized before it leaves
 /// Rust, matching the native body-safety rule.
 pub async fn get_message(state: &AppState, id: i64) -> Result<MessageFull, CmdError> {
-    let (status, body) = call(state, Method::GET, &format!("/mail/messages/{id}"), None).await?;
-    if !(200..300).contains(&status) {
-        return Err(map_error(status, &body));
-    }
-    let mut full = parse::<MessageFull>(&body, "message")?;
+    let key = format!("message:{id}");
+    let mut full = with_cache(state, &key, async {
+        let (status, body) = call(state, Method::GET, &format!("/mail/messages/{id}"), None).await?;
+        if !(200..300).contains(&status) {
+            return Err(map_error(status, &body));
+        }
+        parse::<MessageFull>(&body, "message")
+    })
+    .await?;
     if let Some(html) = full.body_html.take() {
         full.body_html = Some(crate::mail::sanitize_html(&html));
     }
@@ -197,6 +298,34 @@ pub async fn mark_read(state: &AppState, id: i64, read: bool) -> Result<(), CmdE
     if !(200..300).contains(&status) {
         return Err(map_error(status, &text));
     }
+    clear_cache_prefix(state, "messages:");
+    clear_cache_prefix(state, "message:");
+    Ok(())
+}
+
+/// `PATCH /mail/messages/:id` for starring.
+pub async fn set_starred(state: &AppState, id: i64, starred: bool) -> Result<(), CmdError> {
+    let body = serde_json::json!({ "isStarred": starred });
+    let (status, text) =
+        call(state, Method::PATCH, &format!("/mail/messages/{id}"), Some(body)).await?;
+    if !(200..300).contains(&status) {
+        return Err(map_error(status, &text));
+    }
+    clear_cache_prefix(state, "messages:");
+    clear_cache_prefix(state, "message:");
+    Ok(())
+}
+
+/// `PATCH /mail/messages/:id` for archiving.
+pub async fn set_archived(state: &AppState, id: i64, archived: bool) -> Result<(), CmdError> {
+    let body = serde_json::json!({ "isArchived": archived });
+    let (status, text) =
+        call(state, Method::PATCH, &format!("/mail/messages/{id}"), Some(body)).await?;
+    if !(200..300).contains(&status) {
+        return Err(map_error(status, &text));
+    }
+    clear_cache_prefix(state, "messages:");
+    clear_cache_prefix(state, "message:");
     Ok(())
 }
 
@@ -206,6 +335,8 @@ pub async fn delete_message(state: &AppState, id: i64) -> Result<(), CmdError> {
     if !(200..300).contains(&status) {
         return Err(map_error(status, &body));
     }
+    clear_cache_prefix(state, "messages:");
+    clear_cache_prefix(state, "message:");
     Ok(())
 }
 
@@ -220,15 +351,18 @@ pub async fn sync(state: &AppState) -> Result<SyncResult, CmdError> {
 
 /// `GET /mail/labels`.
 pub async fn list_labels(state: &AppState) -> Result<Vec<Label>, CmdError> {
-    #[derive(Deserialize)]
-    struct Response {
-        labels: Vec<Label>,
-    }
-    let (status, body) = call(state, Method::GET, "/mail/labels", None).await?;
-    if !(200..300).contains(&status) {
-        return Err(map_error(status, &body));
-    }
-    Ok(parse::<Response>(&body, "label list")?.labels)
+    with_cache(state, "labels", async {
+        #[derive(Deserialize)]
+        struct Response {
+            labels: Vec<Label>,
+        }
+        let (status, body) = call(state, Method::GET, "/mail/labels", None).await?;
+        if !(200..300).contains(&status) {
+            return Err(map_error(status, &body));
+        }
+        Ok(parse::<Response>(&body, "label list")?.labels)
+    })
+    .await
 }
 
 /// `POST /mail/labels`.
@@ -247,6 +381,8 @@ pub async fn delete_label(state: &AppState, id: i64) -> Result<(), CmdError> {
     if !(200..300).contains(&status) {
         return Err(map_error(status, &body));
     }
+    clear_cache_prefix(state, "labels");
+    clear_cache_prefix(state, "messages:");
     Ok(())
 }
 
@@ -278,6 +414,68 @@ pub async fn set_message_label(
     if !(200..300).contains(&status) {
         return Err(map_error(status, &body));
     }
+    clear_cache_prefix(state, "messages:");
+    clear_cache_prefix(state, "message:");
+    Ok(())
+}
+
+/// `GET /mail/drafts`.
+pub async fn list_drafts(state: &AppState) -> Result<Vec<Draft>, CmdError> {
+    with_cache(state, "drafts", async {
+        #[derive(Deserialize)]
+        struct Response {
+            drafts: Vec<Draft>,
+        }
+        let (status, body) = call(state, Method::GET, "/mail/drafts", None).await?;
+        if !(200..300).contains(&status) {
+            return Err(map_error(status, &body));
+        }
+        Ok(parse::<Response>(&body, "draft list")?.drafts)
+    })
+    .await
+}
+
+/// Create (`id` = None) or update (`id` = Some) a draft.
+pub async fn save_draft(
+    state: &AppState,
+    id: Option<i64>,
+    account_id: i64,
+    to_address: &str,
+    subject: &str,
+    body_text: &str,
+) -> Result<Draft, CmdError> {
+    let body = serde_json::json!({
+        "accountId": account_id,
+        "toAddress": to_address,
+        "subject": subject,
+        "bodyText": body_text,
+    });
+    let (status, text) = match id {
+        None => call(state, Method::POST, "/mail/drafts", Some(body)).await?,
+        Some(id) => {
+            call(
+                state,
+                Method::PATCH,
+                &format!("/mail/drafts/{id}"),
+                Some(body),
+            )
+            .await?
+        }
+    };
+    if !(200..300).contains(&status) {
+        return Err(map_error(status, &text));
+    }
+    clear_cache_prefix(state, "drafts");
+    parse::<Draft>(&text, "draft")
+}
+
+/// `DELETE /mail/drafts/:id`.
+pub async fn delete_draft(state: &AppState, id: i64) -> Result<(), CmdError> {
+    let (status, body) = call(state, Method::DELETE, &format!("/mail/drafts/{id}"), None).await?;
+    if !(200..300).contains(&status) {
+        return Err(map_error(status, &body));
+    }
+    clear_cache_prefix(state, "drafts");
     Ok(())
 }
 
@@ -303,6 +501,8 @@ pub async fn send(
     if !(200..300).contains(&status) {
         return Err(map_error(status, &response));
     }
+    clear_cache_prefix(state, "messages:");
+    clear_cache_prefix(state, "drafts");
     Ok(parse::<SendResult>(&response, "send")?.id)
 }
 

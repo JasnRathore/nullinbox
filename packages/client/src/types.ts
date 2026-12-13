@@ -45,17 +45,45 @@ export interface Label {
   color: LabelColor;
 }
 
+/** Which mailbox a message belongs to. `starred` is a cross-cutting view. */
+export type Mailbox = "inbox" | "starred" | "archive" | "sent";
+
 /** One row of the mail list for an account. */
 export interface MessageSummary {
   id: number;
   accountId: number;
   fromAddress: string;
+  /** The primary recipient, shown for Sent mail. Absent on older payloads. */
+  toAddress?: string;
   subject: string | null;
   receivedAt: string;
   isRead: boolean;
   hasAttachments: boolean;
+  /** Whether the message is starred. Absent on runtimes without starring. */
+  isStarred?: boolean;
+  /** The mailbox the message belongs to. */
+  mailbox?: Mailbox;
   /** The labels attached to this message. Absent on runtimes without labels. */
   labelIds?: number[];
+}
+
+/** A saved draft. Drafts are per user and resume into compose. */
+export interface Draft {
+  id: number;
+  accountId: number;
+  toAddress: string;
+  subject: string;
+  bodyText: string;
+  updatedAt: string;
+}
+
+/** The fields compose saves for a draft. Omit `id` to create one. */
+export interface DraftInput {
+  id?: number;
+  accountId: number;
+  toAddress: string;
+  subject: string;
+  bodyText: string;
 }
 
 /** One attachment's metadata. `id` is the provider attachment id. */

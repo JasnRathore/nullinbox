@@ -2,6 +2,7 @@
 // bundled. Pass these to <Icon icon={...} /> from @iconify/react. Add to this
 // module as new icons are needed.
 export { default as archive } from "@iconify-icons/coolicons/archive";
+export { default as archiveRestore } from "@iconify-icons/coolicons/archive-restore";
 export { default as arrowLeft } from "@iconify-icons/coolicons/arrow-left";
 export { default as check } from "@iconify-icons/coolicons/check";
 export { default as chevronDown } from "@iconify-icons/coolicons/chevron-down";
@@ -28,6 +29,7 @@ export { default as settings } from "@iconify-icons/coolicons/settings";
 export { default as shield } from "@iconify-icons/coolicons/shield";
 export { default as shieldWarning } from "@iconify-icons/coolicons/shield-warning";
 export { default as star } from "@iconify-icons/coolicons/star";
+export { default as starFill } from "@iconify-icons/coolicons/star-fill";
 export { default as sun } from "@iconify-icons/coolicons/sun";
 export { default as tag } from "@iconify-icons/coolicons/tag";
 export { default as trash } from "@iconify-icons/coolicons/trash";

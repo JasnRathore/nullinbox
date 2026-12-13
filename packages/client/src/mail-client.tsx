@@ -4,8 +4,11 @@ import type {
   Account,
   AdminUser,
   AuthStatus,
+  Draft,
+  DraftInput,
   Label,
   LabelColor,
+  Mailbox,
   MailRefreshPayload,
   MessageFull,
   MessageSummary,
@@ -36,10 +39,19 @@ export interface MailClient {
   addAccount(): Promise<Account>;
   deleteAccount(id: number): Promise<void>;
 
-  listMessages(accountId: number): Promise<MessageSummary[]>;
+  listMessages(accountId: number, mailbox?: Mailbox): Promise<MessageSummary[]>;
   getMessage(id: number): Promise<MessageFull>;
   markRead(id: number, read: boolean): Promise<void>;
   deleteMessage(id: number): Promise<void>;
+
+  /** Starring and archive are optional capabilities, like labels. */
+  setStarred?(id: number, starred: boolean): Promise<void>;
+  setArchived?(id: number, archived: boolean): Promise<void>;
+
+  /** Drafts are an optional capability. */
+  listDrafts?(): Promise<Draft[]>;
+  saveDraft?(draft: DraftInput): Promise<Draft>;
+  deleteDraft?(id: number): Promise<void>;
 
   /**
    * Labels are an optional capability. The web runtime stores them on the

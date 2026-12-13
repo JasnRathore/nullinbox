@@ -200,6 +200,14 @@ Desktop and Android now read and write accounts, messages, labels, read state, a
 
 Why: a device-local account list meant an address minted on the desktop did not exist on Android or the web, and mail could not move between devices. One shared store makes accounts and mail portable and gives every client the same labels, read state, and delete tombstones.
 
+### 32. Mailboxes and local-first reads
+
+Inbox, Starred, Sent, Archive, and Drafts are real. Messages carry `is_starred` and a `mailbox` (`inbox` or `archive`; sent mail is stored with `mailbox = 'sent'`). Starring is cross-cutting and does not move a message. Archiving removes it from the inbox; unarchiving returns it. A send stores a copy in Sent. Drafts are saved per user, autosaved in compose, resumed into compose, and deleted on send. See `docs/DATA_MODEL.md`.
+
+Both clients are local-first on reads. The web client answers `listAccounts`, `listMessages`, `listLabels`, and `listDrafts` from an IndexedDB response cache first and revalidates from the server in the background, emitting a refresh only when the value changed. The native client caches the same responses in a `response_cache` SQLite table and falls back to it on a network failure. Star, archive, and read apply optimistically in the UI; a web write that fails on the network is queued in memory and replayed when the browser reports online. The cache is cleared on login, logout, and session expiry so one account never shows another's mail.
+
+Why: opening a mailbox should paint immediately, survive a dead connection, and feel instant when starring or archiving. A read-through cache with optimistic writes gives that without the conflict and ordering machinery of a durable offline write queue.
+
 ## User flows
 
 This section walks the core flows and names the user need each feature serves.

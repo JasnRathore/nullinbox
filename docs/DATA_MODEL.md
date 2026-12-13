@@ -110,10 +110,23 @@ interface MessageSummary {
   id: number;
   accountId: number;
   fromAddress: string;
+  toAddress?: string;   // primary recipient, shown for Sent
   subject: string | null;
   receivedAt: string;   // ISO
   isRead: boolean;
+  isStarred?: boolean;
+  mailbox?: "inbox" | "starred" | "archive" | "sent";
   hasAttachments: boolean;
+  labelIds?: number[];
+}
+
+interface Draft {
+  id: number;
+  accountId: number;
+  toAddress: string;
+  subject: string;
+  bodyText: string;
+  updatedAt: string;    // ISO
 }
 
 interface MessageFull extends MessageSummary {
@@ -225,12 +238,25 @@ CREATE TABLE mail_messages (
   cc              TEXT, bcc TEXT, subject TEXT, body_text TEXT, body_html TEXT,
   message_id      TEXT, headers TEXT,
   received_at     TEXT NOT NULL,
-  is_read         INTEGER NOT NULL DEFAULT 0
+  is_read         INTEGER NOT NULL DEFAULT 0,
+  is_starred      INTEGER NOT NULL DEFAULT 0,
+  mailbox         TEXT NOT NULL DEFAULT 'inbox'
 );
 CREATE UNIQUE INDEX mail_messages_account_resend
   ON mail_messages(account_id, resend_email_id);
 CREATE INDEX mail_messages_account_received
   ON mail_messages(account_id, received_at DESC);
+
+CREATE TABLE mail_drafts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL,
+  account_id INTEGER NOT NULL,
+  to_address TEXT NOT NULL DEFAULT '',
+  subject    TEXT NOT NULL DEFAULT '',
+  body_text  TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX mail_drafts_user ON mail_drafts(user_id, updated_at DESC);
 
 CREATE TABLE mail_attachments (
   id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,10 +302,14 @@ CREATE TABLE mail_user_state (
 - `mail_labels` is scoped by `user_id`. The same name may exist for two users. `name` is unique per user, case-insensitively.
 - `mail_message_labels` joins a message to a label. Both sides are checked against the signed-in user before the row is written.
 - `mail_user_state.labels_seeded` makes starter-label seeding a once-per-user operation, so deleting every label does not resurrect the defaults.
+- `mail_messages.mailbox` is `inbox`, `archive`, or `sent`. Starring sets `is_starred` without moving the message; the Starred view is a query. A send from a server account stores a copy with `mailbox = 'sent'`.
+- `mail_drafts` holds one row per saved draft, scoped by `user_id`. Compose autosaves into it and deletes the row on send.
+
+The native client keeps a `response_cache(key, value, updated_at)` SQLite table of the last JSON response per request, so it can render offline; the web client keeps the same cache in IndexedDB. See decision 32.
 
 Starter labels, seeded on the first account or the first label read: `Clients` (purple), `Receipts` (blue), `Newsletters` (green), `Personal` (yellow). Colours are `purple`, `blue`, `green`, `yellow`, `pink`, `grey`.
 
-The web API exposes these through `/api/mail/accounts`, `/api/mail/accounts/:id/messages`, `/api/mail/messages/:id`, `/api/mail/messages/:id/labels`, `/api/mail/labels`, `/api/mail/sync` and `/api/mail/send`. Every read and write is scoped by the authenticated user id; an id owned by someone else behaves as not found.
+The web API exposes these through `/api/mail/accounts`, `/api/mail/accounts/:id/messages`, `/api/mail/messages/:id`, `/api/mail/messages/:id/labels`, `/api/mail/labels`, `/api/mail/drafts`, `/api/mail/sync` and `/api/mail/send`. Every read and write is scoped by the authenticated user id; an id owned by someone else behaves as not found.
 
 `/api/mail/send` prefers an `accountId` the user owns. A legacy native client that still sends `from` is accepted while the user has no server-side accounts; once the user has server accounts, `from` must be one of them.
 

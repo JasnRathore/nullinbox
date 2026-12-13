@@ -22,12 +22,25 @@ pub struct MessageSummary {
     pub account_id: i64,
     pub from_address: String,
     pub subject: Option<String>,
+    #[serde(default)]
+    pub to_address: Option<String>,
     pub received_at: String,
     pub is_read: bool,
     pub has_attachments: bool,
+    /// Whether the message is starred.
+    #[serde(default)]
+    pub is_starred: bool,
+    /// The mailbox the message belongs to: inbox, archive, or sent.
+    #[serde(default = "default_mailbox")]
+    pub mailbox: String,
     /// The labels attached to this message. Absent on runtimes without labels.
     #[serde(default)]
     pub label_ids: Vec<i64>,
+}
+
+/// The mailbox value the server sends for an ordinary received message.
+fn default_mailbox() -> String {
+    "inbox".to_string()
 }
 
 /// One attachment's metadata. `id` maps to the `resend_attachment_id` column;
@@ -57,6 +70,10 @@ pub struct MessageFull {
     pub received_at: String,
     pub is_read: bool,
     pub has_attachments: bool,
+    #[serde(default)]
+    pub is_starred: bool,
+    #[serde(default = "default_mailbox")]
+    pub mailbox: String,
     pub to_address: String,
     pub recipients: Vec<String>,
     pub cc: Option<String>,
@@ -104,9 +121,12 @@ pub fn list_messages(
                 account_id: row.get(1)?,
                 from_address: row.get(2)?,
                 subject: row.get(3)?,
+                to_address: None,
                 received_at: row.get(4)?,
                 is_read: row.get::<_, i64>(5)? != 0,
                 has_attachments: row.get::<_, i64>(6)? != 0,
+                is_starred: false,
+                mailbox: default_mailbox(),
                 label_ids: Vec::new(),
             })
         })
@@ -183,6 +203,8 @@ pub fn get_message(state: &AppState, id: i64) -> Result<MessageFull, CmdError> {
         received_at,
         is_read: is_read != 0,
         has_attachments: has_attachments != 0,
+        is_starred: false,
+        mailbox: default_mailbox(),
         to_address,
         recipients: parse_recipients(&recipients),
         cc,

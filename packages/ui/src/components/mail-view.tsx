@@ -4,8 +4,10 @@ import {
   useMailClient,
   type Account,
   type CmdError,
+  type Draft,
   type Label,
   type LabelColor,
+  type Mailbox as ApiMailbox,
   type MessageFull,
   type MessageSummary,
 } from "@nullinbox/client";
@@ -36,6 +38,7 @@ import {
   settings as settingsIcon,
   shieldWarning,
   star,
+  starFill,
 } from "../lib/icons";
 import { copyText } from "../lib/clipboard";
 import { formatListTime, groupByDay, senderName } from "../lib/format";
@@ -47,6 +50,23 @@ import { cn } from "../lib/utils";
 function messageOf(error: unknown, fallback: string): string {
   const message = (error as CmdError | undefined)?.message;
   return typeof message === "string" && message.length > 0 ? message : fallback;
+}
+
+/** Present a stored draft as a list row. The recipient stands in for the sender. */
+function draftToSummary(draft: Draft): MessageSummary {
+  return {
+    id: draft.id,
+    accountId: draft.accountId,
+    fromAddress: draft.toAddress || "No recipient",
+    toAddress: draft.toAddress,
+    subject: draft.subject || null,
+    receivedAt: draft.updatedAt,
+    isRead: true,
+    hasAttachments: false,
+    isStarred: false,
+    mailbox: "inbox",
+    labelIds: [],
+  };
 }
 
 type View = "list" | "message" | "compose" | "search" | "settings";
@@ -110,13 +130,20 @@ export function MailView({
 
   const [mailbox, setMailbox] = useState<Mailbox>("inbox");
   const [view, setView] = useState<View>("list");
-  const [composeSeed, setComposeSeed] = useState<{ to?: string; subject?: string }>({});
+  const [composeSeed, setComposeSeed] = useState<{
+    to?: string;
+    subject?: string;
+    body?: string;
+    draftId?: number;
+  }>({});
   const [sheetOpen, setSheetOpen] = useState(false);
   const [headerMenu, setHeaderMenu] = useState(false);
 
   const [messages, setMessages] = useState<MessageSummary[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [draftsVersion, setDraftsVersion] = useState(0);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const labelsAvailable = typeof client.listLabels === "function";
@@ -191,15 +218,39 @@ export function MailView({
   useEffect(() => {
     if (selectedId == null) {
       setMessages([]);
+      setDrafts([]);
       setMessagesError(null);
       return;
     }
     let active = true;
     setMessages([]);
-    setMessagesLoading(true);
     setMessagesError(null);
+
+    if (mailbox === "drafts") {
+      if (typeof client.listDrafts !== "function") {
+        setDrafts([]);
+        return;
+      }
+      setMessagesLoading(true);
+      client
+        .listDrafts()
+        .then((list) => {
+          if (active) setDrafts(list);
+        })
+        .catch((err) => {
+          if (active) setMessagesError(messageOf(err, "Could not load drafts."));
+        })
+        .finally(() => {
+          if (active) setMessagesLoading(false);
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    setMessagesLoading(true);
     client
-      .listMessages(selectedId)
+      .listMessages(selectedId, mailbox as ApiMailbox)
       .then((list) => {
         if (active) setMessages(list);
       })
@@ -212,12 +263,18 @@ export function MailView({
     return () => {
       active = false;
     };
-  }, [client, selectedId]);
+  }, [client, selectedId, mailbox, draftsVersion]);
 
   const reloadMessages = useCallback(
     async (accountId: number) => {
       try {
-        const list = await client.listMessages(accountId);
+        if (mailbox === "drafts") {
+          if (typeof client.listDrafts !== "function") return;
+          const list = await client.listDrafts();
+          if (selectedIdRef.current === accountId) setDrafts(list);
+          return;
+        }
+        const list = await client.listMessages(accountId, mailbox as ApiMailbox);
         if (selectedIdRef.current === accountId) {
           setMessages(list);
           setMessagesError(null);
@@ -228,7 +285,7 @@ export function MailView({
         }
       }
     },
-    [client],
+    [client, mailbox],
   );
 
   useEffect(() => {
@@ -410,8 +467,69 @@ export function MailView({
   );
 
   function showMessage(messageId: number) {
+    if (mailbox === "drafts") {
+      const draft = drafts.find((item) => item.id === messageId);
+      if (draft) openDraft(draft);
+      return;
+    }
     setOpenMessageId(messageId);
     setView("message");
+  }
+
+  function openDraft(draft: Draft) {
+    setComposeSeed({
+      to: draft.toAddress,
+      subject: draft.subject,
+      body: draft.bodyText,
+      draftId: draft.id,
+    });
+    setView("compose");
+  }
+
+  async function toggleStar() {
+    if (!openMessage || typeof client.setStarred !== "function") return;
+    const id = openMessage.id;
+    const next = !openMessage.isStarred;
+    setOpenMessage((current) =>
+      current !== null && current.id === id ? { ...current, isStarred: next } : current,
+    );
+    setMessages((current) =>
+      current.map((item) => (item.id === id ? { ...item, isStarred: next } : item)),
+    );
+    if (mailbox === "starred" && !next) {
+      // Unstarring inside Starred removes the row.
+      setMessages((current) => current.filter((item) => item.id !== id));
+    }
+    try {
+      await client.setStarred(id, next);
+    } catch (err) {
+      setOpenMessage((current) =>
+        current !== null && current.id === id ? { ...current, isStarred: !next } : current,
+      );
+      setLabelActionError(messageOf(err, "Could not update the star."));
+    }
+  }
+
+  async function toggleArchive() {
+    if (!openMessage || typeof client.setArchived !== "function") return;
+    const id = openMessage.id;
+    const wasArchived = openMessage.mailbox === "archive";
+    const next = !wasArchived;
+    setOpenMessage((current) =>
+      current !== null && current.id === id
+        ? { ...current, mailbox: next ? "archive" : "inbox" }
+        : current,
+    );
+    // Archiving leaves the current folder; unarchiving returns it to inbox.
+    setMessages((current) => current.filter((item) => item.id !== id));
+    setOpenMessageId(null);
+    setView("list");
+    try {
+      await client.setArchived(id, next);
+    } catch (err) {
+      setMessagesError(messageOf(err, "Could not move the message."));
+      void reloadMessages(id);
+    }
   }
 
   function switchAccount(id: number) {
@@ -427,7 +545,7 @@ export function MailView({
     setView("list");
   }
 
-  function openCompose(seed: { to?: string; subject?: string } = {}) {
+  function openCompose(seed: { to?: string; subject?: string; body?: string; draftId?: number } = {}) {
     setComposeSeed(seed);
     setView("compose");
   }
@@ -445,6 +563,8 @@ export function MailView({
     setSentFrom(account?.address ?? null);
     setOpenMessageId(null);
     setView("list");
+    setDraftsVersion((version) => version + 1);
+    void reloadMessages(selectedId ?? 0);
   }
 
   function requestDelete(account: Account) {
@@ -504,14 +624,20 @@ export function MailView({
     () => new Map(labels.map((label) => [label.id, label])),
     [labels],
   );
+  const listedMessages = useMemo<MessageSummary[]>(() => {
+    if (mailbox !== "drafts") return messages;
+    const scoped =
+      selectedId == null ? drafts : drafts.filter((draft) => draft.accountId === selectedId);
+    return scoped.map(draftToSummary);
+  }, [mailbox, messages, drafts, selectedId]);
   const visibleMessages = useMemo(() => {
-    if (mailbox !== "inbox") return [];
-    return messages.filter((message) => {
+    if (mailbox !== "inbox") return listedMessages;
+    return listedMessages.filter((message) => {
       if (labelFilter === "all") return true;
       if (labelFilter === "unread") return !message.isRead;
       return (message.labelIds ?? []).includes(labelFilter);
     });
-  }, [mailbox, messages, labelFilter]);
+  }, [mailbox, listedMessages, labelFilter]);
 
   if (loading) {
     return (
@@ -567,6 +693,10 @@ export function MailView({
             }}
             onDelete={requestDeleteOpenMessage}
             onReply={startReply}
+            onToggleStar={typeof client.setStarred === "function" ? () => void toggleStar() : undefined}
+            onArchive={
+              typeof client.setArchived === "function" ? () => void toggleArchive() : undefined
+            }
             labels={labelsAvailable ? labels : undefined}
             onToggleLabel={
               labelsAvailable ? (labelId, on) => void handleToggleLabel(labelId, on) : undefined
@@ -579,9 +709,15 @@ export function MailView({
             defaultAccountId={selected?.id ?? accounts[0]?.id ?? 0}
             initialTo={composeSeed.to}
             initialSubject={composeSeed.subject}
+            initialBody={composeSeed.body}
+            draftId={composeSeed.draftId}
             onSent={handleSent}
             onSessionExpired={onSessionExpired}
-            onClose={() => setView("list")}
+            onClose={() => {
+              setView("list");
+              setComposeSeed({});
+              setDraftsVersion((version) => version + 1);
+            }}
           />
         ) : view === "search" ? (
           <SearchView
@@ -944,6 +1080,7 @@ interface ListProps {
 
 /** The desktop list: grid rows grouped under day headers. */
 function MailList({
+  mailbox,
   address,
   messages,
   loading,
@@ -1017,7 +1154,9 @@ function MailList({
                         message.isRead ? "text-nm-ink" : "font-medium text-nm-ink-strong",
                       )}
                     >
-                      {senderName(message.fromAddress)}
+                      {mailbox === "sent"
+                        ? `To: ${senderName(message.toAddress || message.fromAddress)}`
+                        : senderName(message.fromAddress)}
                     </span>
                     <span
                       className={cn(
@@ -1025,6 +1164,13 @@ function MailList({
                         message.isRead ? "text-nm-ink-2" : "text-nm-ink",
                       )}
                     >
+                      {message.isStarred ? (
+                        <Icon
+                          icon={starFill}
+                          aria-label="Starred"
+                          className="size-3.5 shrink-0 text-nm-accent"
+                        />
+                      ) : null}
                       <span className="truncate">{message.subject || "(no subject)"}</span>
                       {firstLabel ? (
                         <span
@@ -1187,13 +1333,22 @@ function MobileInbox({
                                 !message.isRead && "font-semibold text-nm-ink-strong",
                               )}
                             >
-                              {senderName(message.fromAddress)}
+                              {mailbox === "sent"
+                                ? `To: ${senderName(message.toAddress || message.fromAddress)}`
+                                : senderName(message.fromAddress)}
                             </span>
                             <span className="shrink-0 text-[12px] text-nm-ink-3">
                               {formatListTime(message.receivedAt)}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5">
+                            {message.isStarred ? (
+                              <Icon
+                                icon={starFill}
+                                aria-label="Starred"
+                                className="size-3.5 shrink-0 text-nm-accent"
+                              />
+                            ) : null}
                             <span className="truncate text-[13.5px] text-nm-ink-2">
                               {message.subject || "(no subject)"}
                             </span>

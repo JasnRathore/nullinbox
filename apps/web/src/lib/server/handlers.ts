@@ -94,8 +94,30 @@ const messageLabelSchema = z.object({
   labelId: z.number().int().positive(),
 });
 
-const messagePatchSchema = z.object({
-  isRead: z.boolean(),
+const messagePatchSchema = z
+  .object({
+    isRead: z.boolean().optional(),
+    isStarred: z.boolean().optional(),
+    isArchived: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      value.isRead !== undefined ||
+      value.isStarred !== undefined ||
+      value.isArchived !== undefined,
+    { message: "a change is required" },
+  );
+
+const draftSchema = z.object({
+  accountId: z.number().int().positive(),
+  toAddress: z.string().max(1000).optional().default(""),
+  subject: z
+    .string()
+    .max(998)
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), "must not contain control characters")
+    .optional()
+    .default(""),
+  bodyText: z.string().max(MAX_CONTENT_CHARS).optional().default(""),
 });
 
 /** Run a handler body and map any thrown error to the error envelope. */
@@ -341,8 +363,11 @@ export function messagesListGet(
     if ((await deps.mail.getAccount(user.userId, accountId)) === null) {
       throw new ApiError(404, "account_not_found", "That account no longer exists");
     }
+    const raw = new URL(request.url).searchParams.get("mailbox");
+    const mailbox =
+      raw === "starred" || raw === "archive" || raw === "sent" ? raw : "inbox";
     return json({
-      messages: await deps.mail.listMessages(user.userId, accountId),
+      messages: await deps.mail.listMessages(user.userId, accountId, mailbox),
     });
   }, deps);
 }
@@ -373,10 +398,17 @@ export function messagePatch(
     await deps.mail.ensureSchema();
     const parsed = messagePatchSchema.safeParse(await readJson(request));
     if (!parsed.success) {
-      throw new ApiError(400, "invalid_request", "isRead must be a boolean");
+      throw new ApiError(400, "invalid_request", "isRead, isStarred, or isArchived must be a boolean");
     }
     const id = parseId(params.id);
-    if (!(await deps.mail.markRead(user.userId, id, parsed.data.isRead))) {
+    const { isRead, isStarred, isArchived } = parsed.data;
+    if (isRead !== undefined && !(await deps.mail.markRead(user.userId, id, isRead))) {
+      throw new ApiError(404, "message_not_found", "That message no longer exists");
+    }
+    if (isStarred !== undefined && !(await deps.mail.setStarred(user.userId, id, isStarred))) {
+      throw new ApiError(404, "message_not_found", "That message no longer exists");
+    }
+    if (isArchived !== undefined && !(await deps.mail.setArchived(user.userId, id, isArchived))) {
       throw new ApiError(404, "message_not_found", "That message no longer exists");
     }
     return new Response(null, { status: 204 });
@@ -593,7 +625,86 @@ export function sendPost(request: Request, deps: Deps): Promise<Response> {
     };
     const receipt = await deps.resend.sendEmail(input);
     assertNoSecretLeak(receipt, collectSecrets(deps.env));
+
+    // Keep a copy in the sender's Sent mailbox. A storage failure must not turn
+    // a delivered message into a failed send.
+    if (parsed.data.accountId !== undefined) {
+      const recipients = Array.isArray(input.to) ? input.to : [input.to];
+      try {
+        await deps.mail.insertSent(user.userId, parsed.data.accountId, {
+          resendEmailId: receipt.id,
+          fromAddress: from,
+          to: recipients,
+          subject: input.subject,
+          html: input.html,
+          text: input.text,
+          sentAt: new Date().toISOString(),
+        });
+      } catch {
+        // Sent mail is best-effort.
+      }
+    }
+
     return json(receipt);
+  }, deps);
+}
+
+export function draftsListGet(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    return json({ drafts: await deps.mail.listDrafts(user.userId) });
+  }, deps);
+}
+
+export function draftsCreatePost(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const parsed = draftSchema.safeParse(await readJson(request));
+    if (!parsed.success) {
+      throw new ApiError(400, "invalid_request", "A valid draft is required");
+    }
+    const saved = await deps.mail.saveDraft(user.userId, null, parsed.data);
+    if (saved === null) {
+      throw new ApiError(404, "account_not_found", "That account no longer exists");
+    }
+    return json(saved, 201);
+  }, deps);
+}
+
+export function draftPatch(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const parsed = draftSchema.safeParse(await readJson(request));
+    if (!parsed.success) {
+      throw new ApiError(400, "invalid_request", "A valid draft is required");
+    }
+    const saved = await deps.mail.saveDraft(user.userId, parseId(params.id), parsed.data);
+    if (saved === null) {
+      throw new ApiError(404, "draft_not_found", "That draft no longer exists");
+    }
+    return json(saved);
+  }, deps);
+}
+
+export function draftDelete(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    if (!(await deps.mail.deleteDraft(user.userId, parseId(params.id)))) {
+      throw new ApiError(404, "draft_not_found", "That draft no longer exists");
+    }
+    return new Response(null, { status: 204 });
   }, deps);
 }
 
@@ -743,6 +854,10 @@ export const ROUTES: RouteDefinition[] = [
   { method: "GET", pattern: "/mail/labels", handler: labelsListGet },
   { method: "POST", pattern: "/mail/labels", handler: labelsCreatePost },
   { method: "DELETE", pattern: "/mail/labels/:id", handler: labelsDelete },
+  { method: "GET", pattern: "/mail/drafts", handler: draftsListGet },
+  { method: "POST", pattern: "/mail/drafts", handler: draftsCreatePost },
+  { method: "PATCH", pattern: "/mail/drafts/:id", handler: draftPatch },
+  { method: "DELETE", pattern: "/mail/drafts/:id", handler: draftDelete },
   { method: "GET", pattern: "/admin/users", handler: adminListUsersGet },
   { method: "POST", pattern: "/admin/users", handler: adminCreateUserPost },
   { method: "PATCH", pattern: "/admin/users/:id", handler: adminSetAdminPatch },

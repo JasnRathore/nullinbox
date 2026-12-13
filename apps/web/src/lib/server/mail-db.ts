@@ -3,13 +3,17 @@ import type { Client, InValue, Row } from "@libsql/client/web";
 
 import type {
   AccountRow,
+  DraftInput,
+  DraftRow,
   Env,
   LabelColor,
   LabelRow,
+  Mailbox,
   MailStore,
   MessageFullRow,
   MessageSummaryRow,
   ReceivedDetail,
+  SentInput,
 } from "./types";
 
 /**
@@ -49,7 +53,9 @@ export const MAIL_SCHEMA: string[] = [
      message_id      TEXT,
      headers         TEXT,
      received_at     TEXT NOT NULL,
-     is_read         INTEGER NOT NULL DEFAULT 0
+     is_read         INTEGER NOT NULL DEFAULT 0,
+     is_starred      INTEGER NOT NULL DEFAULT 0,
+     mailbox         TEXT NOT NULL DEFAULT 'inbox'
    )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS mail_messages_account_resend
      ON mail_messages(account_id, resend_email_id)`,
@@ -96,6 +102,17 @@ export const MAIL_SCHEMA: string[] = [
      user_id       INTEGER PRIMARY KEY,
      labels_seeded INTEGER NOT NULL DEFAULT 0
    )`,
+
+  `CREATE TABLE IF NOT EXISTS mail_drafts (
+     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+     user_id    INTEGER NOT NULL,
+     account_id INTEGER NOT NULL,
+     to_address TEXT NOT NULL DEFAULT '',
+     subject    TEXT NOT NULL DEFAULT '',
+     body_text  TEXT NOT NULL DEFAULT '',
+     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+   )`,
+  `CREATE INDEX IF NOT EXISTS mail_drafts_user ON mail_drafts(user_id, updated_at DESC)`,
 ];
 
 const DEFAULT_LABELS: { name: string; color: LabelColor }[] = [
@@ -118,8 +135,22 @@ export function isLabelColor(value: unknown): value is LabelColor {
   return typeof value === "string" && (LABEL_COLORS as readonly string[]).includes(value);
 }
 
+/** Add a column only when it is absent, for databases created before it. */
+async function ensureColumn(
+  client: Client,
+  column: string,
+  definition: string,
+): Promise<void> {
+  const info = await client.execute("SELECT name FROM pragma_table_info('mail_messages')");
+  const exists = info.rows.some((row) => String(row["name"]) === column);
+  if (!exists) {
+    await client.execute(`ALTER TABLE mail_messages ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 const MESSAGE_SUMMARY_COLUMNS = `
-  m.id, m.account_id, m.from_address, m.subject, m.received_at, m.is_read,
+  m.id, m.account_id, m.from_address, m.to_address, m.subject, m.received_at, m.is_read,
+  m.is_starred, m.mailbox,
   EXISTS (SELECT 1 FROM mail_attachments a WHERE a.message_id = m.id) AS has_attachments,
   (SELECT GROUP_CONCAT(ml.label_id) FROM mail_message_labels ml
      WHERE ml.message_id = m.id) AS label_ids`;
@@ -141,6 +172,10 @@ export function createMailStoreFromClient(client: Client): MailStore {
         for (const statement of MAIL_SCHEMA) {
           await client.execute(statement);
         }
+        // Columns added after the first release: SQLite has no
+        // `ADD COLUMN IF NOT EXISTS`, so add them only when missing.
+        await ensureColumn(client, "is_starred", "INTEGER NOT NULL DEFAULT 0");
+        await ensureColumn(client, "mailbox", "TEXT NOT NULL DEFAULT 'inbox'");
       })().catch((error: unknown) => {
         // Let the next request retry a transient failure.
         schemaReady = null;
@@ -271,13 +306,21 @@ export function createMailStoreFromClient(client: Client): MailStore {
       return true;
     },
 
-    async listMessages(userId, accountId) {
+    async listMessages(userId, accountId, mailbox = "inbox") {
       if ((await ownedAccount(userId, accountId)) === null) return [];
+      const filter =
+        mailbox === "starred"
+          ? "m.is_starred = 1"
+          : mailbox === "archive"
+            ? "m.mailbox = 'archive'"
+            : mailbox === "sent"
+              ? "m.mailbox = 'sent'"
+              : "m.mailbox = 'inbox'";
       const result = await client.execute({
         sql: `SELECT ${MESSAGE_SUMMARY_COLUMNS}
               FROM mail_messages m
               JOIN mail_accounts a ON a.id = m.account_id
-              WHERE m.account_id = ? AND a.user_id = ?
+              WHERE m.account_id = ? AND a.user_id = ? AND ${filter}
               ORDER BY m.received_at DESC, m.id DESC`,
         args: [accountId, userId],
       });
@@ -337,6 +380,29 @@ export function createMailStoreFromClient(client: Client): MailStore {
                 SELECT id FROM mail_accounts WHERE user_id = ?
               )`,
         args: [read ? 1 : 0, id, userId],
+      });
+      return result.rowsAffected > 0;
+    },
+
+    async setStarred(userId, id, starred) {
+      const result = await client.execute({
+        sql: `UPDATE mail_messages SET is_starred = ?
+              WHERE id = ? AND account_id IN (
+                SELECT id FROM mail_accounts WHERE user_id = ?
+              )`,
+        args: [starred ? 1 : 0, id, userId],
+      });
+      return result.rowsAffected > 0;
+    },
+
+    async setArchived(userId, id, archived) {
+      const result = await client.execute({
+        sql: `UPDATE mail_messages SET mailbox = ?
+              WHERE id = ? AND mailbox IN ('inbox', 'archive')
+                AND account_id IN (
+                  SELECT id FROM mail_accounts WHERE user_id = ?
+                )`,
+        args: [archived ? "archive" : "inbox", id, userId],
       });
       return result.rowsAffected > 0;
     },
@@ -464,6 +530,84 @@ export function createMailStoreFromClient(client: Client): MailStore {
         }
       }
       return true;
+    },
+
+    async insertSent(userId, accountId, input) {
+      const account = await ownedAccount(userId, accountId);
+      if (account === null) return false;
+      const result = await client.execute({
+        sql: `INSERT INTO mail_messages (
+                account_id, resend_email_id, from_address, to_address, recipients,
+                subject, body_text, body_html, received_at, is_read, is_starred, mailbox
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'sent')
+              ON CONFLICT(account_id, resend_email_id) DO NOTHING`,
+        args: [
+          accountId,
+          input.resendEmailId,
+          input.fromAddress,
+          input.to.join(", "),
+          JSON.stringify(input.to),
+          input.subject,
+          input.text ?? null,
+          input.html,
+          input.sentAt,
+        ],
+      });
+      return result.rowsAffected > 0;
+    },
+
+    async listDrafts(userId) {
+      const result = await client.execute({
+        sql: `SELECT id, account_id, to_address, subject, body_text, updated_at
+              FROM mail_drafts WHERE user_id = ?
+              ORDER BY updated_at DESC, id DESC`,
+        args: [userId],
+      });
+      return result.rows.map(mapDraft);
+    },
+
+    async saveDraft(userId, id, input) {
+      if ((await ownedAccount(userId, input.accountId)) === null) return null;
+      let draftId = id;
+      if (draftId === null) {
+        await client.execute({
+          sql: `INSERT INTO mail_drafts
+                  (user_id, account_id, to_address, subject, body_text, updated_at)
+                VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+          args: [userId, input.accountId, input.toAddress, input.subject, input.bodyText],
+        });
+        const created = await client.execute("SELECT last_insert_rowid() AS id");
+        draftId = Number(created.rows[0]?.["id"]);
+      } else {
+        await client.execute({
+          sql: `UPDATE mail_drafts
+                SET account_id = ?, to_address = ?, subject = ?, body_text = ?,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE id = ? AND user_id = ?`,
+          args: [
+            input.accountId,
+            input.toAddress,
+            input.subject,
+            input.bodyText,
+            draftId,
+            userId,
+          ],
+        });
+      }
+      const row = await client.execute({
+        sql: `SELECT id, account_id, to_address, subject, body_text, updated_at
+              FROM mail_drafts WHERE id = ? AND user_id = ?`,
+        args: [draftId, userId],
+      });
+      return row.rows.length > 0 ? mapDraft(row.rows[0]) : null;
+    },
+
+    async deleteDraft(userId, id) {
+      const result = await client.execute({
+        sql: "DELETE FROM mail_drafts WHERE id = ? AND user_id = ?",
+        args: [id, userId],
+      });
+      return result.rowsAffected > 0;
     },
 
     async listLabels(userId) {
@@ -607,15 +751,30 @@ function mapAccount(row: Row): AccountRow {
 }
 
 function mapSummary(row: Row): MessageSummaryRow {
+  const mailbox = row["mailbox"];
   return {
     id: Number(row["id"]),
     accountId: Number(row["account_id"]),
     fromAddress: String(row["from_address"]),
+    toAddress: String(row["to_address"] ?? ""),
     subject: nullableString(row["subject"]),
     receivedAt: String(row["received_at"]),
-    isRead: Number(row["is_read"]) !== 0,
+    isRead: Number(row["is_read"] ?? 0) !== 0,
+    isStarred: Number(row["is_starred"] ?? 0) !== 0,
+    mailbox: mailbox === "archive" || mailbox === "sent" ? mailbox : "inbox",
     hasAttachments: Number(row["has_attachments"]) !== 0,
     labelIds: parseLabelIds(row["label_ids"]),
+  };
+}
+
+function mapDraft(row: Row): DraftRow {
+  return {
+    id: Number(row["id"]),
+    accountId: Number(row["account_id"]),
+    toAddress: String(row["to_address"] ?? ""),
+    subject: String(row["subject"] ?? ""),
+    bodyText: String(row["body_text"] ?? ""),
+    updatedAt: String(row["updated_at"]),
   };
 }
 

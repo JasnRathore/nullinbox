@@ -93,8 +93,9 @@ async fn delete_account(state: State<'_, AppState>, id: i64) -> Result<(), CmdEr
 async fn list_messages(
     state: State<'_, AppState>,
     account_id: i64,
+    mailbox: Option<String>,
 ) -> Result<Vec<mail::MessageSummary>, CmdError> {
-    remote::list_messages(state.inner(), account_id).await
+    remote::list_messages(state.inner(), account_id, mailbox.as_deref()).await
 }
 
 #[tauri::command]
@@ -108,8 +109,48 @@ async fn mark_read(state: State<'_, AppState>, id: i64, read: bool) -> Result<()
 }
 
 #[tauri::command]
+async fn set_starred(state: State<'_, AppState>, id: i64, starred: bool) -> Result<(), CmdError> {
+    remote::set_starred(state.inner(), id, starred).await
+}
+
+#[tauri::command]
+async fn set_archived(state: State<'_, AppState>, id: i64, archived: bool) -> Result<(), CmdError> {
+    remote::set_archived(state.inner(), id, archived).await
+}
+
+#[tauri::command]
 async fn delete_message(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
     remote::delete_message(state.inner(), id).await
+}
+
+#[tauri::command]
+async fn list_drafts(state: State<'_, AppState>) -> Result<Vec<remote::Draft>, CmdError> {
+    remote::list_drafts(state.inner()).await
+}
+
+#[tauri::command]
+async fn save_draft(
+    state: State<'_, AppState>,
+    id: Option<i64>,
+    account_id: i64,
+    to_address: String,
+    subject: String,
+    body_text: String,
+) -> Result<remote::Draft, CmdError> {
+    remote::save_draft(
+        state.inner(),
+        id,
+        account_id,
+        &to_address,
+        &subject,
+        &body_text,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delete_draft(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    remote::delete_draft(state.inner(), id).await
 }
 
 #[tauri::command]
@@ -285,7 +326,12 @@ pub fn run() {
             list_messages,
             get_message,
             mark_read,
+            set_starred,
+            set_archived,
             delete_message,
+            list_drafts,
+            save_draft,
+            delete_draft,
             list_labels,
             create_label,
             delete_label,

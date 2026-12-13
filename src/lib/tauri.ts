@@ -3,8 +3,11 @@ import type {
   Account,
   AdminUser,
   AuthStatus,
+  Draft,
+  DraftInput,
   Label,
   LabelColor,
+  Mailbox,
   MessageFull,
   MessageSummary,
   SendReceipt,
@@ -58,9 +61,12 @@ export function deleteAccount(id: number): Promise<void> {
   return invoke<void>("delete_account", { id });
 }
 
-/** The messages for one account, newest first. */
-export function listMessages(accountId: number): Promise<MessageSummary[]> {
-  return invoke<MessageSummary[]>("list_messages", { accountId });
+/** The messages for one account in one mailbox, newest first. */
+export function listMessages(
+  accountId: number,
+  mailbox?: Mailbox,
+): Promise<MessageSummary[]> {
+  return invoke<MessageSummary[]>("list_messages", { accountId, mailbox });
 }
 
 /** One message's full content. Errors `message_not_found` for an unknown id. */
@@ -73,9 +79,40 @@ export function markRead(id: number, read: boolean): Promise<void> {
   return invoke<void>("mark_read", { id, read });
 }
 
+/** Star or unstar one message. Errors `message_not_found` for an unknown id. */
+export function setStarred(id: number, starred: boolean): Promise<void> {
+  return invoke<void>("set_starred", { id, starred });
+}
+
+/** Archive or unarchive one message. Errors `message_not_found` for an unknown id. */
+export function setArchived(id: number, archived: boolean): Promise<void> {
+  return invoke<void>("set_archived", { id, archived });
+}
+
 /** Permanently delete one message. Errors `message_not_found` for an unknown id. */
 export function deleteMessage(id: number): Promise<void> {
   return invoke<void>("delete_message", { id });
+}
+
+/** The signed-in user's saved drafts, newest first. */
+export function listDrafts(): Promise<Draft[]> {
+  return invoke<Draft[]>("list_drafts");
+}
+
+/** Create a draft when `draft.id` is omitted, or update it otherwise. */
+export function saveDraft(draft: DraftInput): Promise<Draft> {
+  return invoke<Draft>("save_draft", {
+    id: draft.id,
+    accountId: draft.accountId,
+    toAddress: draft.toAddress,
+    subject: draft.subject,
+    bodyText: draft.bodyText,
+  });
+}
+
+/** Delete one draft. Errors `draft_not_found` for an unknown id. */
+export function deleteDraft(id: number): Promise<void> {
+  return invoke<void>("delete_draft", { id });
 }
 
 /** The user's labels. The native client is server-backed, so labels are shared. */

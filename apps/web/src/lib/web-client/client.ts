@@ -5,6 +5,8 @@ import type {
   CmdError,
   Label,
   LabelColor,
+  Draft,
+  DraftInput,
   MailClient,
   MailRefreshPayload,
   MessageFull,
@@ -101,6 +103,142 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     await request(path, init);
   }
 
+  // ---------------------------------------------------------------------------
+  // Local-first cache. Reads answer from IndexedDB first (instant, offline
+  // capable) and revalidate from the server in the background. Writes apply
+  // optimistically in the UI; a network failure is retried once the browser is
+  // back online. See docs/DESIGN.md decision 32.
+  // ---------------------------------------------------------------------------
+  const cacheGet = store.getCache
+    ? <T,>(key: string): Promise<T | null> => store.getCache!<T>(key)
+    : undefined;
+  const cacheSet = store.setCache ? (key: string, value: unknown) => store.setCache!(key, value) : undefined;
+  const cacheClearPrefix = store.clearCachePrefix
+    ? (prefix: string) => store.clearCachePrefix!(prefix)
+    : undefined;
+
+  /** Revalidations in flight, so a revalidate storm collapses to one request. */
+  const pendingRevalidate = new Map<string, Promise<unknown>>();
+
+  type WriteOp = { run: () => Promise<void>; resolve: () => void; reject: (e: unknown) => void };
+  const writeQueue: WriteOp[] = [];
+  let flushing = false;
+
+  async function flushWrites(): Promise<void> {
+    if (flushing) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    flushing = true;
+    try {
+      while (writeQueue.length > 0) {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+        const op = writeQueue[0];
+        try {
+          await op.run();
+          writeQueue.shift();
+          op.resolve();
+        } catch (error) {
+          if ((error as CmdError)?.code === "network_error") break; // stays queued
+          writeQueue.shift();
+          op.reject(error);
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", () => void flushWrites());
+  }
+
+  /**
+   * Run a write, retrying a network failure later when the browser is online.
+   * The caller's optimistic UI is already applied; a queued write only fails the
+   * promise on a non-network error.
+   */
+  function retryableWrite(run: () => Promise<void>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const op: WriteOp = { run, resolve, reject };
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        writeQueue.push(op);
+        return;
+      }
+      void run()
+        .then(resolve)
+        .catch((error: unknown) => {
+          if ((error as CmdError)?.code === "network_error") {
+            writeQueue.push(op);
+            return;
+          }
+          reject(error);
+        });
+    });
+  }
+
+  async function readCache<T>(key: string): Promise<T | null> {
+    if (!cacheGet) return null;
+    try {
+      return await cacheGet<T>(key);
+    } catch {
+      return null;
+    }
+  }
+
+  async function writeCache(key: string, value: unknown): Promise<void> {
+    if (!cacheSet) return;
+    try {
+      await cacheSet(key, value);
+    } catch {
+      // A cache write failure must never surface to the caller.
+    }
+  }
+
+  async function invalidate(prefix: string): Promise<void> {
+    if (cacheClearPrefix) {
+      try {
+        await cacheClearPrefix(prefix);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  /**
+   * Cache-first read with background revalidation. `key` scopes the value;
+   * `fetchFresh` performs the network call. Revalidation emits a mail refresh
+   * only when the response actually changed, so the UI can repaint without a
+   * request storm.
+   */
+  async function cachedRead<T>(
+    key: string,
+    fetchFresh: () => Promise<T>,
+    refreshAccountId: number | null,
+  ): Promise<T> {
+    const revalidate = (): Promise<T> => {
+      const running = pendingRevalidate.get(key) as Promise<T> | undefined;
+      if (running) return running;
+      const promise = fetchFresh()
+        .then(async (fresh) => {
+          const previous = await readCache<T>(key);
+          const changed =
+            previous !== null && JSON.stringify(previous) !== JSON.stringify(fresh);
+          await writeCache(key, fresh);
+          if (changed) emitRefresh({ accountId: refreshAccountId, newMessages: 0 });
+          return fresh;
+        })
+        .finally(() => pendingRevalidate.delete(key));
+      pendingRevalidate.set(key, promise);
+      return promise;
+    };
+
+    const cached = await readCache<T>(key);
+    if (cached !== null) {
+      void revalidate().catch(() => {});
+      return cached;
+    }
+    return revalidate();
+  }
+
   async function applyAuth(status: AuthStatus): Promise<AuthStatus> {
     authenticated = status.authenticated;
 
@@ -135,6 +273,7 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     } catch {
       // The local state is already logged out.
     }
+    await invalidate("");
     emitAuthError({
       code: "session_expired",
       message: "Your session expired. Log in again.",
@@ -204,6 +343,7 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     },
 
     async login(username, password) {
+      await invalidate("");
       const status = await jsonRequest<AuthStatus>("/api/session", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -215,6 +355,7 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     async logout() {
       await voidRequest("/api/session", { method: "DELETE" });
       authenticated = false;
+      await invalidate("");
     },
 
     async getSettings(): Promise<Settings> {
@@ -234,44 +375,130 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     },
 
     async listAccounts() {
-      const body = await jsonRequest<{ accounts: Account[] }>("/api/mail/accounts");
-      return body.accounts;
+      return cachedRead<Account[]>(
+        "accounts",
+        async () => {
+          const body = await jsonRequest<{ accounts: Account[] }>("/api/mail/accounts");
+          return body.accounts;
+        },
+        null,
+      );
     },
 
-    addAccount() {
-      return jsonRequest<Account>("/api/mail/accounts", { method: "POST" });
+    async addAccount() {
+      const account = await jsonRequest<Account>("/api/mail/accounts", { method: "POST" });
+      await invalidate("accounts");
+      return account;
     },
 
     async deleteAccount(id) {
       await voidRequest(`/api/mail/accounts/${id}`, { method: "DELETE" });
+      await Promise.all([invalidate("accounts"), invalidate(`messages:${id}:`)]);
     },
 
-    async listMessages(accountId) {
-      const body = await jsonRequest<{ messages: MessageSummary[] }>(
-        `/api/mail/accounts/${accountId}/messages`,
+    async listMessages(accountId, mailbox) {
+      const mb = mailbox ?? "inbox";
+      return cachedRead<MessageSummary[]>(
+        `messages:${accountId}:${mb}`,
+        async () => {
+          const query = mailbox !== undefined ? `?mailbox=${mailbox}` : "";
+          const body = await jsonRequest<{ messages: MessageSummary[] }>(
+            `/api/mail/accounts/${accountId}/messages${query}`,
+          );
+          return body.messages;
+        },
+        accountId,
       );
-      return body.messages;
     },
 
     async getMessage(id) {
-      const message = await jsonRequest<MessageFull>(`/api/mail/messages/${id}`);
-      return {
-        ...message,
-        bodyHtml:
-          message.bodyHtml === null ? null : sanitize(message.bodyHtml),
-      };
+      return cachedRead<MessageFull>(
+        `message:${id}`,
+        async () => {
+          const message = await jsonRequest<MessageFull>(`/api/mail/messages/${id}`);
+          return {
+            ...message,
+            bodyHtml: message.bodyHtml === null ? null : sanitize(message.bodyHtml),
+          };
+        },
+        null,
+      );
     },
 
     async markRead(id, read) {
-      await voidRequest(`/api/mail/messages/${id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ isRead: read }),
-      });
+      await invalidate("messages:");
+      await invalidate(`message:${id}`);
+      await retryableWrite(() =>
+        voidRequest(`/api/mail/messages/${id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ isRead: read }),
+        }),
+      );
+    },
+
+    async setStarred(id, starred) {
+      await invalidate("messages:");
+      await invalidate(`message:${id}`);
+      await retryableWrite(() =>
+        voidRequest(`/api/mail/messages/${id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ isStarred: starred }),
+        }),
+      );
+    },
+
+    async setArchived(id, archived) {
+      await invalidate("messages:");
+      await invalidate(`message:${id}`);
+      await retryableWrite(() =>
+        voidRequest(`/api/mail/messages/${id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ isArchived: archived }),
+        }),
+      );
     },
 
     async deleteMessage(id) {
-      await voidRequest(`/api/mail/messages/${id}`, { method: "DELETE" });
+      await invalidate("messages:");
+      await invalidate(`message:${id}`);
+      await retryableWrite(() => voidRequest(`/api/mail/messages/${id}`, { method: "DELETE" }));
+    },
+
+    async listDrafts(): Promise<Draft[]> {
+      return cachedRead<Draft[]>(
+        "drafts",
+        async () => {
+          const body = await jsonRequest<{ drafts: Draft[] }>("/api/mail/drafts");
+          return body.drafts;
+        },
+        null,
+      );
+    },
+
+    async saveDraft(draft: DraftInput): Promise<Draft> {
+      const { id, ...fields } = draft;
+      const saved =
+        id === undefined
+          ? await jsonRequest<Draft>("/api/mail/drafts", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(fields),
+            })
+          : await jsonRequest<Draft>(`/api/mail/drafts/${id}`, {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(fields),
+            });
+      await invalidate("drafts");
+      return saved;
+    },
+
+    async deleteDraft(id) {
+      await voidRequest(`/api/mail/drafts/${id}`, { method: "DELETE" });
+      await invalidate("drafts");
     },
 
     pollNow,
@@ -280,16 +507,24 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
       if (!to.includes("@")) {
         throw cmdError("invalid_recipient", "Enter a valid recipient address.");
       }
-      return jsonRequest<SendReceipt>("/api/mail/send", {
+      const receipt = await jsonRequest<SendReceipt>("/api/mail/send", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ accountId, to, subject, html, text }),
       });
+      await Promise.all([invalidate("messages:"), invalidate("drafts")]);
+      return receipt;
     },
 
     async listLabels(): Promise<Label[]> {
-      const body = await jsonRequest<{ labels: Label[] }>("/api/mail/labels");
-      return body.labels;
+      return cachedRead<Label[]>(
+        "labels",
+        async () => {
+          const body = await jsonRequest<{ labels: Label[] }>("/api/mail/labels");
+          return body.labels;
+        },
+        null,
+      );
     },
 
     createLabel(name: string, color: LabelColor): Promise<Label> {
@@ -297,11 +532,15 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, color }),
+      }).then(async (label) => {
+        await invalidate("labels");
+        return label;
       });
     },
 
     async deleteLabel(id) {
       await voidRequest(`/api/mail/labels/${id}`, { method: "DELETE" });
+      await Promise.all([invalidate("labels"), invalidate("messages:")]);
     },
 
     async setMessageLabel(messageId, labelId, on) {
@@ -311,11 +550,12 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ labelId }),
         });
-        return;
+      } else {
+        await voidRequest(`/api/mail/messages/${messageId}/labels/${labelId}`, {
+          method: "DELETE",
+        });
       }
-      await voidRequest(`/api/mail/messages/${messageId}/labels/${labelId}`, {
-        method: "DELETE",
-      });
+      await invalidate("messages:");
     },
 
     adminListUsers() {

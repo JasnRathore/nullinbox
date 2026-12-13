@@ -45,16 +45,20 @@ httpOnly cookie.
 | `GET` | `/mail/accounts` | bearer | Lists the caller's accounts. |
 | `POST` | `/mail/accounts` | bearer | Mints an account on `DOMAIN` and returns it with 201. |
 | `DELETE` | `/mail/accounts/:id` | bearer | Deletes one of the caller's accounts and its mail. Returns 204. |
-| `GET` | `/mail/accounts/:id/messages` | bearer | Lists the caller's messages for one account, newest first. |
+| `GET` | `/mail/accounts/:id/messages` | bearer | Lists the caller's messages for one account, newest first. Optional `?mailbox=inbox\|starred\|archive\|sent`; defaults to inbox. |
 | `GET` | `/mail/messages/:id` | bearer | Returns one message with body, attachments, and labels. |
-| `PATCH` | `/mail/messages/:id` | bearer | Sets read state. Body: `isRead`. Returns 204. |
+| `PATCH` | `/mail/messages/:id` | bearer | Sets any of `isRead`, `isStarred`, `isArchived`. Returns 204. |
 | `DELETE` | `/mail/messages/:id` | bearer | Deletes a message and writes a tombstone. Returns 204. |
 | `POST` | `/mail/messages/:id/labels` | bearer | Adds a label to a message. Body: `labelId`. Returns 204. |
 | `DELETE` | `/mail/messages/:id/labels/:labelId` | bearer | Removes a label from a message. Returns 204. |
 | `GET` | `/mail/labels` | bearer | Lists the caller's labels, seeding the starters once. |
 | `POST` | `/mail/labels` | bearer | Creates a label. Body: `name`, optional `color`. Returns 201. |
 | `DELETE` | `/mail/labels/:id` | bearer | Deletes one of the caller's labels. Returns 204. |
-| `POST` | `/mail/send` | bearer | Validates and sends a message. Body: `accountId` or `from`, plus `to`, `subject`, `html`, optional `text`. |
+| `GET` | `/mail/drafts` | bearer | Lists the caller's drafts, newest first. |
+| `POST` | `/mail/drafts` | bearer | Creates a draft. Body: `accountId`, optional `toAddress`, `subject`, `bodyText`. Returns 201. |
+| `PATCH` | `/mail/drafts/:id` | bearer | Updates a draft. Returns the saved draft. |
+| `DELETE` | `/mail/drafts/:id` | bearer | Deletes a draft. Returns 204. |
+| `POST` | `/mail/send` | bearer | Validates and sends a message. Body: `accountId` or `from`, plus `to`, `subject`, `html`, optional `text`. A send from a server account also stores a copy in Sent. |
 | `GET` | `/admin/users` | bearer + admin | Lists users as `{ users: [{ id, username, isAdmin, createdAt }] }`. Never returns a password hash. |
 | `POST` | `/admin/users` | bearer + admin | Creates a user. Body: `username`, `password`, optional `isAdmin`. Returns 201 with the new user. |
 | `PATCH` | `/admin/users/:id` | bearer + admin | Grants or revokes admin. Body: `isAdmin` (boolean). Returns the updated user. |

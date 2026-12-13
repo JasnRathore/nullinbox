@@ -14,6 +14,10 @@ interface ComposeViewProps {
   initialTo?: string;
   /** A subject pre-filled for a reply. */
   initialSubject?: string;
+  /** A body pre-filled when resuming a draft. */
+  initialBody?: string;
+  /** The draft id when resuming a saved draft, so saves update it in place. */
+  draftId?: number;
   /** Called after a successful send, with the provider receipt. */
   onSent: (receipt: SendReceipt) => void;
   /**
@@ -30,6 +34,7 @@ interface ComposeDraft {
   to: string;
   subject: string;
   body: string;
+  draftId?: number;
 }
 
 /**
@@ -84,6 +89,8 @@ export function ComposeView({
   defaultAccountId,
   initialTo,
   initialSubject,
+  initialBody,
+  draftId: initialDraftId,
   onSent,
   onSessionExpired,
   onClose,
@@ -94,11 +101,14 @@ export function ComposeView({
   const [toField, setToField] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [draftId, setDraftId] = useState<number | undefined>(initialDraftId);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
-  // A parked draft wins; otherwise seed from the reply target or start empty.
+  // A parked draft wins; otherwise seed from the reply target, the saved draft,
+  // or start empty.
   useEffect(() => {
     const draft = parkedDraft;
     parkedDraft = null;
@@ -107,15 +117,42 @@ export function ComposeView({
       setRecipients(splitRecipients(draft.to));
       setSubject(draft.subject);
       setBody(draft.body);
+      setDraftId(draft.draftId);
       return;
     }
     setAccountId(defaultAccountId);
     setRecipients(initialTo ? splitRecipients(initialTo) : []);
     setSubject(initialSubject ?? "");
-    setBody("");
+    setBody(initialBody ?? "");
+    setDraftId(initialDraftId);
     // The seed values are fixed for the lifetime of one compose pane.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Autosave a draft a moment after typing stops. An empty compose is not
+  // saved. Closing compose keeps the draft; sending deletes it.
+  useEffect(() => {
+    if (typeof client.saveDraft !== "function") return;
+    const to = recipients.join(", ");
+    if (to.trim() === "" && subject.trim() === "" && body.trim() === "") return;
+    const timer = window.setTimeout(() => {
+      setSaveState("saving");
+      client
+        .saveDraft?.({
+          id: draftId,
+          accountId,
+          toAddress: to,
+          subject,
+          bodyText: body,
+        })
+        .then((saved) => {
+          setDraftId(saved.id);
+          setSaveState("saved");
+        })
+        .catch(() => setSaveState("idle"));
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [client, accountId, recipients, subject, body, draftId]);
 
   const sender = accounts.find((account) => account.id === accountId) ?? null;
 
@@ -152,6 +189,10 @@ export function ComposeView({
         bodyToHtml(body),
         body,
       );
+      // The draft is no longer needed once the message is sent.
+      if (draftId !== undefined && typeof client.deleteDraft === "function") {
+        await client.deleteDraft(draftId).catch(() => {});
+      }
       onSent(receipt);
     } catch (err) {
       const cmdError = err as CmdError;
@@ -162,6 +203,7 @@ export function ComposeView({
           to: finalRecipients.join(", "),
           subject,
           body,
+          draftId,
         };
         onSessionExpired();
         return;
@@ -319,6 +361,11 @@ export function ComposeView({
       <div className="flex items-center justify-between border-t border-nm-line px-5 py-2.5 md:px-10">
         <p className="truncate text-[12px] text-nm-ink-3">
           {sender ? `Sending as ${sender.address}` : ""}
+          {saveState === "saving"
+            ? " · Saving draft..."
+            : saveState === "saved"
+              ? " · Draft saved"
+              : ""}
         </p>
         <span className="hidden text-[12px] text-nm-ink-3 md:block">⌘↵ to send</span>
       </div>

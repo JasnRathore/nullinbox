@@ -87,6 +87,15 @@ interface NullinboxDB extends DBSchema {
     indexes: { "by-message": number };
   };
   deletedMessages: { key: string; value: Tombstone };
+  /** A local-first response cache keyed by request shape. */
+  cache: { key: string; value: CacheEntry };
+}
+
+/** A cached API response, so the client can render before the network answers. */
+export interface CacheEntry {
+  key: string;
+  value: unknown;
+  updatedAt: string;
 }
 
 /** The shape of a Resend received message. Fields are parsed at the boundary. */
@@ -124,6 +133,12 @@ export interface MailStore {
   deleteMessage(id: number): Promise<boolean>;
   isKnown(resendEmailId: string): Promise<boolean>;
   insertMessage(accountId: number, detail: ReceivedDetail): Promise<boolean>;
+  /** Local-first response cache. Optional so test doubles need not implement it. */
+  getCache?<T>(key: string): Promise<T | null>;
+  setCache?(key: string, value: unknown): Promise<void>;
+  deleteCache?(key: string): Promise<void>;
+  /** Delete every cache entry whose key starts with `prefix`. */
+  clearCachePrefix?(prefix: string): Promise<void>;
 }
 
 const DEFAULT_DB = "nullinbox-web";
@@ -219,31 +234,36 @@ export function createMailStore(options: MailStoreOptions = {}): MailStore {
 
   function db(): Promise<IDBPDatabase<NullinboxDB>> {
     if (dbPromise === null) {
-      dbPromise = openDB<NullinboxDB>(dbName, 1, {
-        upgrade(database) {
-          database.createObjectStore("config", { keyPath: "key" });
+      dbPromise = openDB<NullinboxDB>(dbName, 2, {
+        upgrade(database, oldVersion) {
+          if (oldVersion < 1) {
+            database.createObjectStore("config", { keyPath: "key" });
 
-          const accounts = database.createObjectStore("accounts", {
-            keyPath: "id",
-            autoIncrement: true,
-          });
-          accounts.createIndex("by-address", "address", { unique: true });
+            const accounts = database.createObjectStore("accounts", {
+              keyPath: "id",
+              autoIncrement: true,
+            });
+            accounts.createIndex("by-address", "address", { unique: true });
 
-          const messages = database.createObjectStore("messages", {
-            keyPath: "id",
-            autoIncrement: true,
-          });
-          messages.createIndex("by-account", "accountId");
-          messages.createIndex("by-received", "receivedAt");
-          messages.createIndex("by-resend", "resendEmailId", { unique: true });
+            const messages = database.createObjectStore("messages", {
+              keyPath: "id",
+              autoIncrement: true,
+            });
+            messages.createIndex("by-account", "accountId");
+            messages.createIndex("by-received", "receivedAt");
+            messages.createIndex("by-resend", "resendEmailId", { unique: true });
 
-          const attachments = database.createObjectStore("attachments", {
-            keyPath: "id",
-            autoIncrement: true,
-          });
-          attachments.createIndex("by-message", "messageId");
+            const attachments = database.createObjectStore("attachments", {
+              keyPath: "id",
+              autoIncrement: true,
+            });
+            attachments.createIndex("by-message", "messageId");
 
-          database.createObjectStore("deletedMessages", { keyPath: "resendEmailId" });
+            database.createObjectStore("deletedMessages", { keyPath: "resendEmailId" });
+          }
+          if (oldVersion < 2) {
+            database.createObjectStore("cache", { keyPath: "key" });
+          }
         },
       });
     }
@@ -475,6 +495,29 @@ export function createMailStore(options: MailStoreOptions = {}): MailStore {
         if (isConstraintError(error)) return false;
         throw error;
       }
+    },
+
+    async getCache<T>(key: string) {
+      const row = await (await db()).get("cache", key);
+      return row === undefined ? null : (row.value as T);
+    },
+
+    async setCache(key, value) {
+      await (await db()).put("cache", { key, value, updatedAt: now() });
+    },
+
+    async deleteCache(key) {
+      await (await db()).delete("cache", key);
+    },
+
+    async clearCachePrefix(prefix) {
+      const database = await db();
+      const keys = await database.getAllKeys("cache");
+      const tx = database.transaction("cache", "readwrite");
+      for (const key of keys) {
+        if (key.startsWith(prefix)) await tx.store.delete(key);
+      }
+      await tx.done;
     },
   };
 }

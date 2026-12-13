@@ -68,14 +68,20 @@ export interface AccountRow {
   createdAt: string;
 }
 
+/** Which mailbox a message belongs to. `starred` is a cross-cutting view. */
+export type Mailbox = "inbox" | "starred" | "archive" | "sent";
+
 /** A row of the mail list, scoped by the owning account's user. */
 export interface MessageSummaryRow {
   id: number;
   accountId: number;
   fromAddress: string;
+  toAddress: string;
   subject: string | null;
   receivedAt: string;
   isRead: boolean;
+  isStarred: boolean;
+  mailbox: Mailbox;
   hasAttachments: boolean;
   labelIds: number[];
 }
@@ -107,6 +113,35 @@ export interface LabelRow {
   color: LabelColor;
 }
 
+/** A saved draft. Drafts are per user and resume into compose. */
+export interface DraftRow {
+  id: number;
+  accountId: number;
+  toAddress: string;
+  subject: string;
+  bodyText: string;
+  updatedAt: string;
+}
+
+/** The fields a draft carries when saved. */
+export interface DraftInput {
+  accountId: number;
+  toAddress: string;
+  subject: string;
+  bodyText: string;
+}
+
+/** A sent message to store in the sender's Sent mailbox. */
+export interface SentInput {
+  resendEmailId: string;
+  fromAddress: string;
+  to: string[];
+  subject: string;
+  html: string;
+  text?: string;
+  sentAt: string;
+}
+
 /** The shape of a Resend received message; fields are validated on insert. */
 export interface ReceivedDetail {
   id?: unknown;
@@ -133,10 +168,18 @@ export interface MailStore {
   insertAccount(userId: number, address: string, name: string): Promise<AccountRow | null>;
   deleteAccount(userId: number, id: number): Promise<boolean>;
 
-  listMessages(userId: number, accountId: number): Promise<MessageSummaryRow[]>;
+  listMessages(
+    userId: number,
+    accountId: number,
+    mailbox?: Mailbox,
+  ): Promise<MessageSummaryRow[]>;
   getMessage(userId: number, id: number): Promise<MessageFullRow | null>;
   markRead(userId: number, id: number, read: boolean): Promise<boolean>;
+  setStarred(userId: number, id: number, starred: boolean): Promise<boolean>;
+  setArchived(userId: number, id: number, archived: boolean): Promise<boolean>;
   deleteMessage(userId: number, id: number): Promise<boolean>;
+  /** Store a copy of a sent message in the sender's Sent mailbox. */
+  insertSent(userId: number, accountId: number, input: SentInput): Promise<boolean>;
   /** Whether a provider id is stored or tombstoned for one account. */
   isKnown(accountId: number, resendEmailId: string): Promise<boolean>;
   /** Insert a received message. Returns false when it is a duplicate or invalid. */
@@ -145,6 +188,11 @@ export interface MailStore {
     accountId: number,
     detail: ReceivedDetail,
   ): Promise<boolean>;
+
+  listDrafts(userId: number): Promise<DraftRow[]>;
+  /** Create a draft, or update it when `id` is given. */
+  saveDraft(userId: number, id: number | null, input: DraftInput): Promise<DraftRow | null>;
+  deleteDraft(userId: number, id: number): Promise<boolean>;
 
   listLabels(userId: number): Promise<LabelRow[]>;
   /** Seed the starter labels once per user. */

@@ -63,8 +63,19 @@ CREATE TABLE deleted_messages (
 );
 "#;
 
+/// Migration 3: a response cache so the native client renders its last known
+/// mail while offline or before the network answers. See docs/DESIGN.md
+/// decision 32.
+const MIGRATION_3: &str = r#"
+CREATE TABLE response_cache (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+"#;
+
 /// Numbered, forward-only migrations. Each entry is `(version, sql)`.
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1), (2, MIGRATION_2)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1), (2, MIGRATION_2), (3, MIGRATION_3)];
 
 /// Open the database at `path`, enable foreign keys, and run all pending
 /// migrations. `AppState` owns the returned connection.
@@ -133,7 +144,7 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         for table in [
             "config",
@@ -141,6 +152,7 @@ mod tests {
             "messages",
             "attachments",
             "deleted_messages",
+            "response_cache",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -206,7 +218,7 @@ mod tests {
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(rows, 2);
+        assert_eq!(rows, 3);
         let _ = std::fs::remove_file(&path);
     }
 }

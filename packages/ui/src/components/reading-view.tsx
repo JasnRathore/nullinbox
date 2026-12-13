@@ -4,7 +4,7 @@ import type { AttachmentMeta, Label, MessageFull } from "@nullinbox/client";
 
 import { MailAvatar } from "./avatar";
 import { MenuDivider, MenuItem, Popover } from "./ui/menu";
-import { arrowLeft, check, file, paperPlane, tag, trash } from "../lib/icons";
+import { arrowLeft, archive, archiveRestore, check, file, paperPlane, star, starFill, tag, trash } from "../lib/icons";
 import { formatFullDate, senderName } from "../lib/format";
 import { LABEL_CHIP, LABEL_DOT } from "../lib/labels";
 import { cn } from "../lib/utils";
@@ -72,6 +72,10 @@ interface ReadingViewProps {
   onDelete: () => void;
   /** Opens compose seeded as a reply to this message. */
   onReply: (message: MessageFull) => void;
+  /** Star or unstar the open message. Absent when the runtime cannot star. */
+  onToggleStar?: () => void;
+  /** Archive the open message, or move it back to the inbox. */
+  onArchive?: () => void;
   /** The labels a message can carry. Absent when the runtime cannot label. */
   labels?: Label[];
   onToggleLabel?: (labelId: number, on: boolean) => void;
@@ -91,6 +95,8 @@ export function ReadingView({
   onBack,
   onDelete,
   onReply,
+  onToggleStar,
+  onArchive,
   labels,
   onToggleLabel,
   labelError,
@@ -113,6 +119,23 @@ export function ReadingView({
           Back
         </button>
         <div className="flex items-center gap-0.5">
+          {onToggleStar ? (
+            <ToolbarButton
+              label={message?.isStarred ? "Remove star" : "Star message"}
+              icon={message?.isStarred ? starFill : star}
+              onClick={onToggleStar}
+              disabled={message === null}
+              active={message?.isStarred}
+            />
+          ) : null}
+          {onArchive ? (
+            <ToolbarButton
+              label={message?.mailbox === "archive" ? "Move to inbox" : "Archive message"}
+              icon={message?.mailbox === "archive" ? archiveRestore : archive}
+              onClick={onArchive}
+              disabled={message === null}
+            />
+          ) : null}
           {labels && labels.length > 0 && onToggleLabel ? (
             <div className="relative">
               <ToolbarButton
