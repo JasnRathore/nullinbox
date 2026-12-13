@@ -266,6 +266,53 @@ export function accountsCreatePost(request: Request, deps: Deps): Promise<Respon
   }, deps);
 }
 
+/** A minted local part: `adjective-noun-number`. */
+const MINTED_LOCAL_PART = /^[a-z]+-[a-z]+-\d{1,3}$/;
+
+/**
+ * `POST /mail/accounts/import`: adopt an existing minted address on the
+ * configured domain into the signed-in user's server-side accounts. Native
+ * clients minted addresses on-device before server storage existed; this lets
+ * them register those addresses so desktop, Android, and web share one account
+ * list. Idempotent: an address already owned by the caller is returned as-is. A
+ * different owner yields `address_taken`.
+ */
+export function accountsImportPost(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    await deps.mail.ensureDefaultLabels(user.userId);
+
+    const parsed = z
+      .object({ address: z.string().min(3).max(320) })
+      .safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ApiError(400, "invalid_request", "an address is required");
+    }
+
+    const address = parsed.data.address.trim().toLowerCase();
+    const at = address.lastIndexOf("@");
+    const localPart = at > 0 ? address.slice(0, at) : "";
+    const domain = at > 0 ? address.slice(at + 1) : "";
+    if (!MINTED_LOCAL_PART.test(localPart) || domain !== deps.env.domain.toLowerCase()) {
+      throw new ApiError(
+        400,
+        "invalid_request",
+        `address must be a minted address on ${deps.env.domain}`,
+      );
+    }
+
+    const existing = await deps.mail.getAccountByAddress(user.userId, address);
+    if (existing !== null) return json(existing, 200);
+
+    const created = await deps.mail.insertAccount(user.userId, address, displayName(localPart));
+    if (created === null) {
+      throw new ApiError(409, "address_taken", "That address belongs to another user");
+    }
+    return json(created, 201);
+  }, deps);
+}
+
 export function accountsDelete(
   request: Request,
   deps: Deps,
@@ -681,6 +728,7 @@ export const ROUTES: RouteDefinition[] = [
   { method: "POST", pattern: "/mail/sync", handler: syncPost },
   { method: "GET", pattern: "/mail/accounts", handler: accountsListGet },
   { method: "POST", pattern: "/mail/accounts", handler: accountsCreatePost },
+  { method: "POST", pattern: "/mail/accounts/import", handler: accountsImportPost },
   { method: "DELETE", pattern: "/mail/accounts/:id", handler: accountsDelete },
   { method: "GET", pattern: "/mail/accounts/:id/messages", handler: messagesListGet },
   { method: "GET", pattern: "/mail/messages/:id", handler: messageGet },

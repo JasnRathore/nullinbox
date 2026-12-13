@@ -6,6 +6,7 @@ mod http;
 mod api;
 mod mail;
 mod poll;
+mod remote;
 mod resend;
 mod send;
 mod session;
@@ -20,6 +21,7 @@ use accounts::Account;
 use config::{AuthStatus, Settings};
 use error::CmdError;
 use api::AdminUser;
+use remote::Label;
 use state::AppState;
 
 #[tauri::command]
@@ -28,8 +30,9 @@ fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CmdError> {
 }
 
 /// Log in against API, persist the returned session token, store the login
-/// domain and admin flag, and start a poll. Returns the new auth status; the
-/// password is never stored. See docs/ARCHITECTURE.md, "Authentication flow".
+/// domain and admin flag, migrate any locally minted accounts into the server
+/// store, and start a poll. Returns the new auth status; the password is never
+/// stored. See docs/ARCHITECTURE.md, "Authentication flow".
 #[tauri::command]
 async fn login(
     state: State<'_, AppState>,
@@ -41,6 +44,11 @@ async fn login(
         api::login(&state.http, &state.api_base, &username, &password).await?;
     state.set_session(response.token)?;
     config::set_login(state.inner(), response.domain, response.is_admin)?;
+    // One-time, idempotent: adopt accounts minted on-device before server
+    // storage existed. A failure must not block login.
+    if let Err(error) = remote::import_local_accounts(state.inner()).await {
+        eprintln!("nullinbox: local account import skipped: {}", error.message);
+    }
     state.resume_polling();
     poll::poll_now(state.inner(), &app);
     config::auth_status(state.inner())
@@ -63,41 +71,74 @@ fn set_theme(state: State<'_, AppState>, theme: String) -> Result<(), CmdError> 
 }
 
 #[tauri::command]
-fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, CmdError> {
-    accounts::list_accounts(state.inner())
+async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, CmdError> {
+    // Runs once after the table is cleared; a cheap no-op later.
+    if let Err(error) = remote::import_local_accounts(state.inner()).await {
+        eprintln!("nullinbox: local account import skipped: {}", error.message);
+    }
+    remote::list_accounts(state.inner()).await
 }
 
 #[tauri::command]
-fn add_account(state: State<'_, AppState>) -> Result<Account, CmdError> {
-    accounts::add_account(state.inner())
+async fn add_account(state: State<'_, AppState>) -> Result<Account, CmdError> {
+    remote::create_account(state.inner()).await
 }
 
 #[tauri::command]
-fn delete_account(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
-    accounts::delete_account(state.inner(), id)
+async fn delete_account(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    remote::delete_account(state.inner(), id).await
 }
 
 #[tauri::command]
-fn list_messages(
+async fn list_messages(
     state: State<'_, AppState>,
     account_id: i64,
 ) -> Result<Vec<mail::MessageSummary>, CmdError> {
-    mail::list_messages(state.inner(), account_id)
+    remote::list_messages(state.inner(), account_id).await
 }
 
 #[tauri::command]
-fn get_message(state: State<'_, AppState>, id: i64) -> Result<mail::MessageFull, CmdError> {
-    mail::get_message(state.inner(), id)
+async fn get_message(state: State<'_, AppState>, id: i64) -> Result<mail::MessageFull, CmdError> {
+    remote::get_message(state.inner(), id).await
 }
 
 #[tauri::command]
-fn mark_read(state: State<'_, AppState>, id: i64, read: bool) -> Result<(), CmdError> {
-    mail::mark_read(state.inner(), id, read)
+async fn mark_read(state: State<'_, AppState>, id: i64, read: bool) -> Result<(), CmdError> {
+    remote::mark_read(state.inner(), id, read).await
 }
 
 #[tauri::command]
-fn delete_message(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
-    mail::delete_message(state.inner(), id)
+async fn delete_message(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    remote::delete_message(state.inner(), id).await
+}
+
+#[tauri::command]
+async fn list_labels(state: State<'_, AppState>) -> Result<Vec<Label>, CmdError> {
+    remote::list_labels(state.inner()).await
+}
+
+#[tauri::command]
+async fn create_label(
+    state: State<'_, AppState>,
+    name: String,
+    color: String,
+) -> Result<Label, CmdError> {
+    remote::create_label(state.inner(), &name, &color).await
+}
+
+#[tauri::command]
+async fn delete_label(state: State<'_, AppState>, id: i64) -> Result<(), CmdError> {
+    remote::delete_label(state.inner(), id).await
+}
+
+#[tauri::command]
+async fn set_message_label(
+    state: State<'_, AppState>,
+    message_id: i64,
+    label_id: i64,
+    on: bool,
+) -> Result<(), CmdError> {
+    remote::set_message_label(state.inner(), message_id, label_id, on).await
 }
 
 #[tauri::command]
@@ -109,7 +150,8 @@ async fn send_email(
     html: String,
     text: Option<String>,
 ) -> Result<send::SendReceipt, CmdError> {
-    send::send_email(state.inner(), account_id, to, subject, html, text).await
+    let id = remote::send(state.inner(), account_id, &to, &subject, &html, text.as_deref()).await?;
+    Ok(send::SendReceipt { id })
 }
 
 /// The session token and API base, for a command that needs both. A missing
@@ -244,6 +286,10 @@ pub fn run() {
             get_message,
             mark_read,
             delete_message,
+            list_labels,
+            create_label,
+            delete_label,
+            set_message_label,
             send_email,
             admin_list_users,
             admin_create_user,

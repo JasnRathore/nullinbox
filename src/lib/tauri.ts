@@ -3,6 +3,8 @@ import type {
   Account,
   AdminUser,
   AuthStatus,
+  Label,
+  LabelColor,
   MessageFull,
   MessageSummary,
   SendReceipt,
@@ -74,6 +76,26 @@ export function markRead(id: number, read: boolean): Promise<void> {
 /** Permanently delete one message. Errors `message_not_found` for an unknown id. */
 export function deleteMessage(id: number): Promise<void> {
   return invoke<void>("delete_message", { id });
+}
+
+/** The user's labels. The native client is server-backed, so labels are shared. */
+export function listLabels(): Promise<Label[]> {
+  return invoke<Label[]>("list_labels");
+}
+
+/** Create a user-owned label. */
+export function createLabel(name: string, color: LabelColor): Promise<Label> {
+  return invoke<Label>("create_label", { name, color });
+}
+
+/** Delete a user-owned label. */
+export function deleteLabel(id: number): Promise<void> {
+  return invoke<void>("delete_label", { id });
+}
+
+/** Attach or detach one label on one message. */
+export function setMessageLabel(messageId: number, labelId: number, on: boolean): Promise<void> {
+  return invoke<void>("set_message_label", { messageId, labelId, on });
 }
 
 /**

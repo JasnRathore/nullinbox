@@ -24,6 +24,7 @@ pub struct SendReceipt {
 /// account, then the session. Every path that fails returns the documented code
 /// from docs/ARCHITECTURE.md, "Send and request error mapping". A missing
 /// session is `unauthorized`; there is no Resend API key on this path.
+#[allow(dead_code)]
 pub async fn send_email(
     state: &AppState,
     account_id: i64,

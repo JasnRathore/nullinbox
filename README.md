@@ -16,7 +16,7 @@ The mail domain stays `nullinbox.fun`. The web app and API live on `mail.nullinb
 - Mark read and delete. Deletes are permanent, require confirmation, and apply to accounts as well as messages.
 - Multiple accounts.
 - Dark and light mode. The theme follows the operating system and can be set to system, light, or dark.
-- Incoming mail is fetched by polling the authenticated API receiving endpoint (`GET /api/mail/receiving`, cursor paginated) every 30 seconds from a background Rust task.
+- Incoming mail is fetched by calling the authenticated sync endpoint (`POST /api/mail/sync`) every 30 seconds from a background Rust task. The server matches recipients against the caller's accounts, stores the first match, and the app lists messages from the server.
 - HTML bodies are sanitized. Scripts are stripped, and remote images are blocked by default. Plain text is shown as a fallback.
 - Attachment metadata only: filename, content type, disposition, size, and content-id. Raw attachment bytes stay out of the app.
 
@@ -32,9 +32,9 @@ The server has these properties:
 - Desktop, Android, and web clients authenticate with a username and password.
 - The API proxies every Resend request. Clients never receive the Resend API key.
 - The mail domain, Resend key, session-signing secret, and Turso credentials exist only in Vercel environment variables.
-- Native accounts and messages stay on the device. The server does not preserve or restore them, and native mail has no server-side recovery path.
+- Desktop, Android, and web all store accounts, messages, labels, read state, and delete tombstones in Turso through the authenticated API, scoped to the signed-in user. A native account minted on-device before this was added is imported into the server store on the next login.
 - Web accounts, messages, labels, read state, and deletion tombstones live in Turso. Every read and write is scoped to the signed-in user; another user's ids behave as not found.
-- The native client still filters the domain-wide receiving list locally. The web sync filters on the server and stores only messages addressed to one of the caller's accounts.
+- Every client filters on the server: sync stores only messages addressed to one of the caller's accounts.
 - Clients contain no embedded access codes. Expiring signed sessions authenticate every request.
 
 See [the server documentation](docs/SERVER.md), [design decisions](docs/DESIGN.md#authenticated-proxy-decisions), the [service architecture](docs/ARCHITECTURE.md#authenticated-service), and the [user schema](docs/DATA_MODEL.md#user-schema).
@@ -48,7 +48,7 @@ These are out of scope for the current release:
 - Attachments download.
 - Folders.
 - Drafts.
-- Syncing native device mail with the server-side web store.
+- Syncing native device mail with the server-side web store. (Done: all clients are server-backed.)
 - Web background push and notifications while the tab is closed.
 
 ## Tech stack
@@ -57,7 +57,7 @@ These are out of scope for the current release:
 - Rust backend inside the Tauri process.
 - React 19, Vite, and Next.js.
 - Tailwind CSS, shadcn/ui components, and coolicons icons. coolicons are loaded through `@iconify/react`, and the shadcn/ui components live in the shared package `@nullinbox/ui` under `packages/ui/src/components/ui`.
-- SQLite via `rusqlite` on native; Turso for web mail; IndexedDB for the web device settings (`domain`, `theme`).
+- Local SQLite via `rusqlite` on native for device config only; Turso for accounts, mail, and labels on every client; IndexedDB for the web device settings (`domain`, `theme`).
 - Resend API for sending and receiving, called only by the API.
 
 The clients talk to the API over HTTPS and hold no Resend key. The native app sends an expiring signed bearer token and stores it in the platform session store. The web app sends an httpOnly session cookie. The API owns the Resend key and the mail domain; each client stores the login domain and the theme locally.

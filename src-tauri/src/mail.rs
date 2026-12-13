@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::CmdError;
 use crate::api;
@@ -15,7 +15,7 @@ use crate::state::AppState;
 
 /// One row of the mail list. Serializes camelCase to match `MessageSummary` in
 /// docs/DATA_MODEL.md.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageSummary {
     pub id: i64,
@@ -25,12 +25,15 @@ pub struct MessageSummary {
     pub received_at: String,
     pub is_read: bool,
     pub has_attachments: bool,
+    /// The labels attached to this message. Absent on runtimes without labels.
+    #[serde(default)]
+    pub label_ids: Vec<i64>,
 }
 
 /// One attachment's metadata. `id` maps to the `resend_attachment_id` column;
 /// raw bytes are never stored or fetched. Serializes camelCase to match
 /// `AttachmentMeta` in docs/DATA_MODEL.md.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentMeta {
     pub id: String,
@@ -44,7 +47,7 @@ pub struct AttachmentMeta {
 /// One message's full content: `MessageSummary` plus the rest of the `messages`
 /// row and its attachment metadata. Serializes camelCase to match `MessageFull`
 /// in docs/DATA_MODEL.md.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageFull {
     pub id: i64,
@@ -61,6 +64,8 @@ pub struct MessageFull {
     pub body_text: Option<String>,
     pub body_html: Option<String>,
     pub attachments: Vec<AttachmentMeta>,
+    #[serde(default)]
+    pub label_ids: Vec<i64>,
 }
 
 /// What one poll cycle stored. `changed_accounts` holds the accounts a message
@@ -73,6 +78,7 @@ pub struct PollSummary {
 
 /// The messages for one account, newest first, with `has_attachments` derived
 /// from the `attachments` table. See docs/DATA_MODEL.md, "Frontend types".
+#[allow(dead_code)]
 pub fn list_messages(
     state: &AppState,
     account_id: i64,
@@ -101,6 +107,7 @@ pub fn list_messages(
                 received_at: row.get(4)?,
                 is_read: row.get::<_, i64>(5)? != 0,
                 has_attachments: row.get::<_, i64>(6)? != 0,
+                label_ids: Vec::new(),
             })
         })
         .map_err(|e| CmdError::database(format!("read messages: {e}")))?;
@@ -111,6 +118,7 @@ pub fn list_messages(
 
 /// One message's full content, or `message_not_found`. See docs/DATA_MODEL.md,
 /// "Frontend types" and "Field mapping".
+#[allow(dead_code)]
 pub fn get_message(state: &AppState, id: i64) -> Result<MessageFull, CmdError> {
     let conn = state
         .db
@@ -182,11 +190,13 @@ pub fn get_message(state: &AppState, id: i64) -> Result<MessageFull, CmdError> {
         body_text,
         body_html,
         attachments,
+        label_ids: Vec::new(),
     })
 }
 
 /// Set one message's read state, or `message_not_found`. See docs/STATES.md,
 /// "Message flow".
+#[allow(dead_code)]
 pub fn mark_read(state: &AppState, id: i64, read: bool) -> Result<(), CmdError> {
     let conn = state
         .db
@@ -217,6 +227,7 @@ pub fn mark_read(state: &AppState, id: i64, read: bool) -> Result<(), CmdError> 
 /// tombstoned in `deleted_messages` in the same transaction, so the poll treats
 /// it as known and never re-imports it. See docs/DESIGN.md decision 11 and
 /// docs/ARCHITECTURE.md, "Polling loop".
+#[allow(dead_code)]
 pub fn delete_message(state: &AppState, id: i64) -> Result<(), CmdError> {
     let mut conn = state
         .db
@@ -289,6 +300,7 @@ fn parse_recipients(raw: &str) -> Vec<String> {
 /// Fetch and store new inbound mail. Returns what changed, or a classified
 /// failure. The caller (poll.rs) owns the retry/NeedsAttention policy and the
 /// events. See docs/ARCHITECTURE.md, "Polling loop".
+#[allow(dead_code)]
 pub async fn poll_new_mail(state: &AppState) -> Result<PollSummary, FetchError> {
     let context = load_poll_context(state)?;
     let mut summary = PollSummary::default();
@@ -680,7 +692,7 @@ fn parse_iso8601(raw: &str) -> Option<String> {
 /// "Storage notes". Kept tags and attributes only; scripts, images, inline
 /// styles, and every event handler are removed. Links always carry
 /// `rel="noopener noreferrer"`.
-fn sanitize_html(html: &str) -> String {
+pub(crate) fn sanitize_html(html: &str) -> String {
     const TAGS: [&str; 28] = [
         "p", "br", "hr", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b",
         "em", "i", "s", "del", "blockquote", "pre", "code", "a", "table", "thead", "tbody", "tr",

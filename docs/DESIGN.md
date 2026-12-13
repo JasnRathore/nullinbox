@@ -194,6 +194,12 @@ The shared UI renders the Notion variant recorded in `context.md`: light-first n
 
 Why: the person chose this direction and it was designed in full (15 frames, 63 interactions). Keeping the mapping in `context.md` means the UI can be built without reopening the canvas, and the decision is recorded where the other platform choices live.
 
+### 31. Native mail storage: server-backed, shared with web
+
+Desktop and Android now read and write accounts, messages, labels, read state, and delete tombstones through the authenticated `/api/mail` endpoints, the same per-user Turso store the web app uses. The local SQLite database keeps only device config (`domain`, `theme`, admin flag). An account minted on-device before this change is imported into the server store on the next login through `POST /api/mail/accounts/import`, after which the local account rows are cleared; existing local messages are not migrated and are re-synced from the provider.
+
+Why: a device-local account list meant an address minted on the desktop did not exist on Android or the web, and mail could not move between devices. One shared store makes accounts and mail portable and gives every client the same labels, read state, and delete tombstones.
+
 ## User flows
 
 This section walks the core flows and names the user need each feature serves.

@@ -372,4 +372,49 @@ describe("scoped sending", () => {
       },
     });
   });
+
+  it("imports an existing minted address, idempotently and per owner", async () => {
+    const { deps, alice, bob } = await twoUsers();
+    const address = "opal-grove-617@example.com";
+    const body = JSON.stringify({ address });
+
+    const first = await request(deps, alice, "/mail/accounts/import", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(first.status).toBe(201);
+    const account = (await first.json()) as WireAccount;
+    expect(account.address).toBe(address);
+    expect(account.name).toBe("Opal Grove 617");
+
+    // Re-importing the same address for the same owner is idempotent.
+    const again = await request(deps, alice, "/mail/accounts/import", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as WireAccount).id).toBe(account.id);
+
+    // Another user cannot claim an address that is already owned.
+    const taken = await request(deps, bob, "/mail/accounts/import", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(taken.status).toBe(409);
+  });
+
+  it("rejects an import that is not a minted address on the domain", async () => {
+    const { deps, alice } = await twoUsers();
+    for (const address of ["not-an-address@example.com", "opal-grove-617@other.com"]) {
+      const response = await request(deps, alice, "/mail/accounts/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address }),
+      });
+      expect(response.status).toBe(400);
+    }
+  });
 });

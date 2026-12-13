@@ -16,7 +16,7 @@ use crate::resend::{FetchError, ReceivedEmail, ReceivedList, RetryClass};
 pub const DEFAULT_API_BASE: &str = "https://mail.nullinbox.fun/api";
 
 /// Sent on every request.
-const USER_AGENT: &str = concat!("nullinbox/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("nullinbox/", env!("CARGO_PKG_VERSION"));
 
 /// The effective API base: the trimmed `NULLINBOX_API_BASE` environment
 /// override when set and non-empty, else [`DEFAULT_API_BASE`]. A trailing slash

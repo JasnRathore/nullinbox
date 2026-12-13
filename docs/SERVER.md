@@ -295,7 +295,9 @@ curl -sS -X POST <origin>/api/auth/login \
 
 Then, with the returned token, call `POST /api/mail/accounts` to mint an account,
 `GET /api/mail/accounts` to list it, `POST /api/mail/sync`, and
-`POST /api/mail/send` with that `accountId`. `GET /api/mail/receiving` without a
+`POST /api/mail/send` with that `accountId`. `POST /api/mail/accounts/import`
+with an existing minted address on the domain adopts it (idempotent for the same
+owner, `409 address_taken` for another). `GET /api/mail/receiving` without a
 token must return 401. A `POST /api/mail/send` with a `from` on another domain
 must return 400. A second user must not be able to read the first user's account
 or message id. The web app must set the `ni_session` cookie on login and
@@ -303,11 +305,12 @@ or message id. The web app must set the `ni_session` cookie on login and
 
 ## Boundaries
 
-- Turso stores users and the web `mail_*` tables. It stores no sessions.
-- Web accounts and messages are server-side and user-scoped. Native accounts and
-  messages stay device-local and are not restored by the server.
-- The receiving proxy is domain-wide for the native client. Stored web mail is
-  never returned to another user.
+- Turso stores users and the `mail_*` tables. It stores no sessions.
+- Accounts and mail are server-side and user-scoped for every client: desktop,
+  Android, and web. Native does not keep mail on the device beyond the one-time
+  import of pre-server accounts.
+- The receiving proxy is domain-wide; sync stores only messages addressed to the
+  caller's accounts. Stored mail is never returned to another user.
 - The server holds `RESEND_KEY`, `TURSO_TOKEN`, and `SESSION_SECRET`. None of
   them reaches a client.
 - There is no public registration and no embedded client access code. Expiring

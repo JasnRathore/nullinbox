@@ -8,7 +8,6 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::mail;
-use crate::resend::RetryClass;
 use crate::state::AppState;
 
 /// How often the timer polls. See docs/ARCHITECTURE.md, "Polling loop".
@@ -48,17 +47,28 @@ enum PollOutcome {
     Skipped { message: String },
 }
 
-/// Run one cycle: fetch and store, then apply the NeedsAttention policy. A
-/// successful list cycle clears the pause. Split from the event emission so it
-/// is testable without a Tauri handle.
+/// Run one cycle: ask the server to sync, then apply the NeedsAttention policy.
+/// A successful cycle clears the pause. Split from the event emission so it is
+/// testable without a Tauri handle.
 async fn poll_once(state: &AppState) -> PollOutcome {
-    match mail::poll_new_mail(state).await {
-        Ok(summary) => {
+    // Without a session there is nothing to sync; do not treat it as an expired
+    // session.
+    if !state.is_authenticated() {
+        return PollOutcome::Skipped {
+            message: "no session token; not authenticated".to_string(),
+        };
+    }
+
+    match crate::remote::sync(state).await {
+        Ok(result) => {
             state.resume_polling();
-            PollOutcome::Ok(summary)
+            PollOutcome::Ok(mail::PollSummary {
+                new_messages: result.new_messages,
+                changed_accounts: result.account_ids.into_iter().collect(),
+            })
         }
-        Err(error) => match error.class {
-            RetryClass::Auth => {
+        Err(error) => match error.code.as_str() {
+            "unauthorized" => {
                 state.pause_polling();
                 // The session is unusable; drop the stored token so a restart
                 // does not restore a dead session.
@@ -72,10 +82,10 @@ async fn poll_once(state: &AppState) -> PollOutcome {
                     message: error.message,
                 }
             }
-            RetryClass::Transient => PollOutcome::Transient {
+            "network_error" | "server_error" | "rate_limited" => PollOutcome::Transient {
                 message: error.message,
             },
-            RetryClass::Other => PollOutcome::Skipped {
+            _ => PollOutcome::Skipped {
                 message: error.message,
             },
         },

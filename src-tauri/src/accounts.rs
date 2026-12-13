@@ -1,6 +1,6 @@
 use rand::{rng, RngExt};
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::CmdError;
 use crate::state::AppState;
@@ -11,7 +11,7 @@ const MAX_MINT_ATTEMPTS: usize = 5;
 
 /// One minted address. Serializes camelCase to match the `Account` TypeScript
 /// type in docs/DATA_MODEL.md.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: i64,
@@ -84,6 +84,7 @@ pub fn list_accounts(state: &AppState) -> Result<Vec<Account>, CmdError> {
 
 /// Mint a fresh address on the configured domain and store it. Retries up to
 /// five times on a UNIQUE conflict, then returns `mint_collision`.
+#[allow(dead_code)]
 pub fn add_account(state: &AppState) -> Result<Account, CmdError> {
     let domain = {
         let cfg = state
@@ -102,6 +103,7 @@ pub fn add_account(state: &AppState) -> Result<Account, CmdError> {
 }
 
 /// Delete an account by id. Its messages cascade through the foreign key.
+#[allow(dead_code)]
 pub fn delete_account(state: &AppState, id: i64) -> Result<(), CmdError> {
     let conn = state
         .db
@@ -114,6 +116,18 @@ pub fn delete_account(state: &AppState, id: i64) -> Result<(), CmdError> {
     if deleted == 0 {
         return Err(CmdError::account_not_found(format!("account {id} not found")));
     }
+    Ok(())
+}
+
+/// Remove every locally stored account after they have been imported into the
+/// server store, so the one-time migration does not run again.
+pub fn clear_local_accounts(state: &AppState) -> Result<(), CmdError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| CmdError::database("database lock poisoned"))?;
+    conn.execute("DELETE FROM accounts", [])
+        .map_err(|e| CmdError::database(format!("clear local accounts: {e}")))?;
     Ok(())
 }
 

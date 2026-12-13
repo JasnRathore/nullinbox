@@ -39,15 +39,16 @@ All native backend modules live under `src-tauri/src`. Each line gives the modul
 - `state.rs`: `AppState` holds the SQLite connection as a `Mutex<rusqlite::Connection>`, the effective config, the reusable `reqwest::Client`, the API base, the in-memory session token, the `SessionStore` that persists it, and the poll single-flight and paused flags. Owns the DB connection, the HTTP client, and the session token.
 - `config.rs`: load/save of the `domain` and `theme` config keys, theme validation, auth status, and the login-domain write. Owns no state; reads and writes the `config` table through the shared connection.
 - `db.rs`: SQLite connection setup, migrations, shared helper accessors. Owns the schema and connection setup.
-- `accounts.rs`: account CRUD and the word-pair address minting (`jazz-hornet-42@example.com`). Owns account rows and the minting rule.
-- `mail.rs`: the poll fetch/store, the foreign-mail filter, and list/get/mark-read/delete messages. Owns message rows and the foreign-mail filter.
+- `accounts.rs`: the legacy on-device account store and word-pair address minting, kept for the one-time import of accounts minted before server storage. New accounts are minted by `remote.rs`.
+- `mail.rs`: the message and attachment wire types shared with the service, the HTML sanitizer, and the legacy on-device store kept for tests. New mail is read from the service through `remote.rs`.
+- `remote.rs`: the server-backed mail layer. Accounts, messages, labels, sync, and send all go through the authenticated `/api/mail` endpoints, so desktop and Android share one store with the web app. Also imports legacy on-device accounts on login.
 - `send.rs`: compose and send through the API. Owns outbound sending.
-- `api.rs`: the API client, a thin `reqwest` client over the service's REST API. Logs in with `POST /api/auth/login`, reads received mail with `GET /api/mail/receiving`, and sends with `POST /api/mail/send`. Owns the wire format and the status-to-code mapping and has no state.
+- `api.rs`: the API client, a thin `reqwest` client over the service's REST API. Logs in with `POST /api/auth/login`, reads the signed-in user with `GET /api/auth/me`, and drives the admin endpoints. Owns the wire format and the status-to-code mapping and has no state.
 - `http.rs`: builds the one shared `reqwest::Client`. It is configured with an explicit rustls trust store seeded from Mozilla's bundled roots (`webpki-roots`), not reqwest's default platform verifier. The platform verifier panics on Android unless a JVM component is initialized at startup, which aborted the process on the first HTTPS call; verifying in-process keeps one code path on desktop and Android.
 - `session.rs`: the `SessionStore` trait and its platform implementations, which persist only the signed session token, never the password. Desktop uses the OS credential store (keyring); Android uses an app-private file, since it has no keyring crate.
 - `resend.rs`: the shared receiving wire types and the retry classification the poll loop reads. Sending now runs through the API, so this module no longer talks to Resend directly.
 - `error.rs`: `CmdError`, the wire shape every command returns on failure.
-- `poll.rs`: the background task. Every 30 s it calls `mail.rs` to fetch and store new inbound mail, then emits an event to the frontend. Owns the poll loop and its pause policy, and only talks to `mail.rs`.
+- `poll.rs`: the background task. Every 30 s it calls `remote.rs` to sync mail with the service, then emits an event to the frontend. Owns the poll loop and its pause policy.
 
 See [DATA_MODEL.md](./DATA_MODEL.md) for the schema and the shared types, and [STATES.md](./STATES.md) for the state machines.
 
@@ -77,6 +78,11 @@ get_message(id: number) -> MessageFull
 mark_read(id: number, read: boolean) -> void
 delete_message(id: number) -> void
 
+list_labels() -> Label[]
+create_label(name: string, color: string) -> Label
+delete_label(id: number) -> void
+set_message_label(message_id: number, label_id: number, on: boolean) -> void
+
 send_email(account_id: number, to: string, subject: string, html: string, text?: string) -> { id: string }
 
 get_settings() -> { theme: "system" | "light" | "dark" }
@@ -86,7 +92,7 @@ poll_now() -> void
 
 `login` posts the username and password to `POST /auth/login` on the API. On success it stores the returned session token in the OS credential store, saves the returned mail domain to local config, resumes polling, and starts an immediate poll. It returns the new auth status. The password is not stored.
 
-`logout` deletes the stored session token and clears the in-memory session. Accounts, messages, and the stored domain stay on the device.
+`logout` deletes the stored session token and clears the in-memory session. The stored domain stays on the device; accounts and messages live on the server.
 
 `get_auth_status` reports whether a session token is present and the effective mail domain.
 
@@ -94,7 +100,7 @@ poll_now() -> void
 
 `poll_now()` runs the same loop on demand. It is single-flight with the timer and emits `mail-refresh` when it finishes. A manual refresh is allowed while the loop is paused, so the user can retry without logging in again, but it is a no-op when no session is present.
 
-Commands map to modules: `get_auth_status`, `login`, and `logout` to `config.rs` with `api.rs` and `session.rs`; the account commands to `accounts.rs`; the mail commands to `mail.rs`; `send_email` to `send.rs`; `get_settings` and `set_theme` to `config.rs`; and `poll_now` to `poll.rs`.
+Commands map to modules: `get_auth_status`, `login`, and `logout` to `config.rs` with `api.rs` and `session.rs`; the account, mail, and label commands to `remote.rs`; `send_email` to `remote.rs`; `get_settings` and `set_theme` to `config.rs`; and `poll_now` to `poll.rs`.
 
 Commands return `Result<T, CmdError>`. `CmdError` serializes to `{ code: string, message: string }`, so a failed `invoke` rejects with that object. Examples: `send_email` resolves to `{ id: "..." }` or rejects with `{ code: "unauthorized", message: "..." }`; `add_account` resolves to an `Account` or rejects with `{ code: "mint_collision", message: "..." }`. The full code list is in the send and request error mapping table below.
 
@@ -152,7 +158,7 @@ The backend emits two Tauri events the frontend listens for.
 
 ## Storage
 
-Storage is SQLite via `rusqlite`, inside the Tauri process. `AppState` holds the single shared connection. `db.rs` sets `PRAGMA foreign_keys = ON` on that connection at startup; the account and message cascades depend on it. The database file lives in the Tauri app data directory, one file per app install.
+Storage is SQLite via `rusqlite`, inside the Tauri process. `AppState` holds the single shared connection. `db.rs` sets `PRAGMA foreign_keys = ON` on that connection at startup; the account and message cascades depend on it. The database file lives in the Tauri app data directory, one file per app install. Since all clients became server-backed, the local database holds only device config (`domain`, `theme`, admin flag); the account and message tables remain for the one-time import of pre-server accounts, after which they are cleared. Mail now lives in Turso and is reached through `remote.rs`.
 
 The schema and the TypeScript types shared with the frontend are in [DATA_MODEL.md](./DATA_MODEL.md).
 
