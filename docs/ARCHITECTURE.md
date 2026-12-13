@@ -43,6 +43,7 @@ All native backend modules live under `src-tauri/src`. Each line gives the modul
 - `mail.rs`: the poll fetch/store, the foreign-mail filter, and list/get/mark-read/delete messages. Owns message rows and the foreign-mail filter.
 - `send.rs`: compose and send through the API. Owns outbound sending.
 - `api.rs`: the API client, a thin `reqwest` client over the service's REST API. Logs in with `POST /api/auth/login`, reads received mail with `GET /api/mail/receiving`, and sends with `POST /api/mail/send`. Owns the wire format and the status-to-code mapping and has no state.
+- `http.rs`: builds the one shared `reqwest::Client`. It is configured with an explicit rustls trust store seeded from Mozilla's bundled roots (`webpki-roots`), not reqwest's default platform verifier. The platform verifier panics on Android unless a JVM component is initialized at startup, which aborted the process on the first HTTPS call; verifying in-process keeps one code path on desktop and Android.
 - `session.rs`: the `SessionStore` trait and its platform implementations, which persist only the signed session token, never the password. Desktop uses the OS credential store (keyring); Android uses an app-private file, since it has no keyring crate.
 - `resend.rs`: the shared receiving wire types and the retry classification the poll loop reads. Sending now runs through the API, so this module no longer talks to Resend directly.
 - `error.rs`: `CmdError`, the wire shape every command returns on failure.

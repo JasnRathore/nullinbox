@@ -25,6 +25,13 @@ serde_json = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rand = "0.10"
 reqwest = { version = "0.13", features = ["json"] }
+# A concrete rustls trust store for the HTTP client. reqwest's default rustls
+# backend delegates verification to `rustls-platform-verifier`, which panics on
+# Android unless a JVM component is initialized at startup. Building the client
+# against Mozilla's bundled roots keeps verification in-process on every
+# platform and avoids that Android-only requirement.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+webpki-roots = "1"
 ammonia = "4"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 # OS credential storage for the signed session token. keyring 3 ships no

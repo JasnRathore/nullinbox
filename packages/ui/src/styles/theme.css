@@ -179,6 +179,7 @@
     @apply bg-background text-foreground font-sans;
     margin: 0;
     font-size: 14px;
+    overscroll-behavior: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }

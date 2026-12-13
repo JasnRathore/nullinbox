@@ -38,7 +38,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     "h-9 w-full rounded-md border border-nm-line-2 bg-nm-field px-3 text-[14px] text-nm-ink outline-none placeholder:text-nm-ink-3 focus-visible:border-nm-accent";
 
   return (
-    <div className="flex min-h-full items-center justify-center bg-nm-bg p-8">
+    <div className="flex h-full items-center justify-center overflow-hidden bg-nm-bg px-8 py-6">
       <div className="w-full max-w-[340px]">
         <h1 className="text-[26px] font-semibold tracking-[-0.025em] text-nm-ink-strong">
           Log in

@@ -1,10 +1,19 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "nullinbox",
   description: "A web and desktop email client that mints addresses on demand.",
+};
+
+// `interactive-widget=resizes-content` makes the on-screen keyboard resize the
+// layout viewport instead of scrolling the page, so forms do not scroll on
+// Android.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({

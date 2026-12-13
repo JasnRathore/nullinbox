@@ -2,6 +2,7 @@ mod accounts;
 mod config;
 mod db;
 mod error;
+mod http;
 mod api;
 mod mail;
 mod poll;

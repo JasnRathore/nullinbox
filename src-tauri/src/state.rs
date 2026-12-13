@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use rusqlite::Connection;
 
@@ -72,10 +71,7 @@ impl AppState {
         api_base: String,
         session_store: Box<dyn SessionStore>,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("build the http client");
+        let http = crate::http::build_client();
         Self {
             db: Mutex::new(db),
             config: Mutex::new(config),
