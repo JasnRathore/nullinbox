@@ -39,10 +39,21 @@ function installHooks(): void {
     }
     if (node.tagName === "IMG") {
       // Keep the real URL inert in `data-ni-src` and load a transparent pixel
-      // instead, so nothing is fetched until the reader asks for images.
-      const source = node.getAttribute("data-ni-src") ?? node.getAttribute("src");
-      if (source !== null && source !== TRANSPARENT_PIXEL) {
+      // instead, so nothing is fetched until the reader asks for images. Only
+      // an http(s) URL is ever parked, so an email cannot smuggle another
+      // scheme through `data-ni-src`.
+      const src = node.getAttribute("src");
+      const parked = node.getAttribute("data-ni-src");
+      const source =
+        src !== null && src !== TRANSPARENT_PIXEL
+          ? src
+          : parked !== null && /^https?:\/\//i.test(parked)
+            ? parked
+            : null;
+      if (source !== null) {
         node.setAttribute("data-ni-src", source);
+      } else {
+        node.removeAttribute("data-ni-src");
       }
       node.setAttribute("src", TRANSPARENT_PIXEL);
       node.setAttribute("loading", "lazy");
