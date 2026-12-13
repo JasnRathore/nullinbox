@@ -6,6 +6,7 @@ const ALLOWED_TAGS = [
   "blockquote", "pre", "code", "a",
   "div", "span", "center", "font",
   "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption",
+  "img",
 ];
 
 /**
@@ -20,21 +21,45 @@ const ALLOWED_ATTR = [
   "width", "height", "bgcolor",
   "cellpadding", "cellspacing", "border",
   "color", "face", "size",
+  "src", "alt", "title", "loading", "referrerpolicy", "data-ni-src",
 ];
 
-/**
- * The browser-side sanitizer. It mirrors the native `ammonia` allowlist in
- * docs/DATA_MODEL.md: scripts, styles, images, and inline styles are removed,
- * and links get `rel="noopener noreferrer"`.
- */
-export function sanitizeHtml(html: string): string {
-  if (typeof window === "undefined") return "";
+/** A 1x1 transparent GIF used while an image is blocked. */
+const TRANSPARENT_PIXEL =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
+let hooksInstalled = false;
+
+function installHooks(): void {
+  if (hooksInstalled) return;
+  hooksInstalled = true;
   DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (node.tagName === "A") {
       node.setAttribute("rel", "noopener noreferrer");
     }
+    if (node.tagName === "IMG") {
+      // Keep the real URL inert in `data-ni-src` and load a transparent pixel
+      // instead, so nothing is fetched until the reader asks for images.
+      const source = node.getAttribute("data-ni-src") ?? node.getAttribute("src");
+      if (source !== null && source !== TRANSPARENT_PIXEL) {
+        node.setAttribute("data-ni-src", source);
+      }
+      node.setAttribute("src", TRANSPARENT_PIXEL);
+      node.setAttribute("loading", "lazy");
+      node.setAttribute("referrerpolicy", "no-referrer");
+    }
   });
+}
+
+/**
+ * The browser-side sanitizer. It mirrors the native `ammonia` allowlist in
+ * docs/DATA_MODEL.md: scripts, styles, and inline styles are removed, links get
+ * `rel="noopener noreferrer"`, and images are neutralized so they do not load
+ * until the reader chooses to.
+ */
+export function sanitizeHtml(html: string): string {
+  if (typeof window === "undefined") return "";
+  installHooks();
 
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS,
@@ -42,8 +67,8 @@ export function sanitizeHtml(html: string): string {
     ALLOWED_URI_REGEXP: /^(?:https?|mailto):/i,
     FORBID_TAGS: [
       "script", "style", "iframe", "object", "embed", "form",
-      "img", "picture", "source", "svg",
+      "picture", "source", "svg",
     ],
-    FORBID_ATTR: ["style", "src", "srcset", "poster"],
+    FORBID_ATTR: ["style", "srcset", "poster"],
   });
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import type { AttachmentMeta, Label, MessageFull } from "@nullinbox/client";
 
@@ -102,6 +102,34 @@ export function ReadingView({
   labelError,
 }: ReadingViewProps) {
   const [labelMenu, setLabelMenu] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [imagesLoaded, setImagesLoaded] = useState(false);
+  const hasImages = (message?.bodyHtml ?? "").includes("<img");
+
+  // A new message starts with its images blocked again.
+  useEffect(() => {
+    setImagesLoaded(false);
+  }, [message?.id]);
+
+  // On request, swap each placeholder for its parked URL. Mutating the DOM
+  // after render keeps React from re-inserting the blocked markup.
+  useEffect(() => {
+    if (!imagesLoaded || bodyRef.current === null) return;
+    const images = bodyRef.current.querySelectorAll<HTMLImageElement>("img[data-ni-src]");
+    images.forEach((image) => {
+      const source = image.getAttribute("data-ni-src");
+      // Many mail images are plain http, which the webview and https pages
+      // block; their hosts serve https, so upgrade the scheme.
+      if (source !== null) {
+        image.setAttribute(
+          "src",
+          source.startsWith("http://") ? `https://${source.slice(7)}` : source,
+        );
+      }
+      image.removeAttribute("data-ni-src");
+    });
+  }, [imagesLoaded, message?.bodyHtml]);
+
   const activeLabels = message
     ? labels?.filter((label) => (message.labelIds ?? []).includes(label.id)) ?? []
     : [];
@@ -254,8 +282,23 @@ export function ReadingView({
             </dl>
 
             <div className="mt-6 border-t border-nm-line pt-6">
+              {hasImages && !imagesLoaded ? (
+                <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-nm-line-2 bg-nm-field px-3 py-2">
+                  <span className="text-[12.5px] text-nm-ink-2">
+                    Images are hidden to protect your privacy.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImagesLoaded(true)}
+                    className="shrink-0 font-medium text-[12.5px] text-nm-accent hover:underline"
+                  >
+                    Load images
+                  </button>
+                </div>
+              ) : null}
               {message.bodyHtml ? (
                 <div
+                  ref={bodyRef}
                   className="min-w-0 max-w-full space-y-3 break-words [overflow-wrap:anywhere] text-[15.5px] leading-[1.72] text-nm-ink [&_a]:text-nm-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-nm-line [&_blockquote]:pl-3 [&_blockquote]:text-nm-ink-2 [&_code]:rounded [&_code]:bg-nm-field [&_code]:px-1 [&_h1]:text-[19px] [&_h1]:font-semibold [&_h2]:text-[17px] [&_h2]:font-semibold [&_hr]:border-nm-line [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-3 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-nm-field [&_pre]:p-3 [&_table]:mx-auto [&_table]:max-w-full [&_table]:border-collapse [&_td]:break-words [&_th]:break-words [&_img]:h-auto [&_img]:max-w-full [&_ul]:list-disc [&_ul]:pl-5"
                   // The body is sanitized before it reaches this view. See decision 13.
                   dangerouslySetInnerHTML={{ __html: message.bodyHtml }}

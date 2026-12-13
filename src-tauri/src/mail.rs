@@ -715,11 +715,11 @@ fn parse_iso8601(raw: &str) -> Option<String> {
 /// styles, and every event handler are removed. Links always carry
 /// `rel="noopener noreferrer"`.
 pub(crate) fn sanitize_html(html: &str) -> String {
-    const TAGS: [&str; 38] = [
+    const TAGS: [&str; 39] = [
         "p", "br", "hr", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b",
         "em", "i", "u", "s", "del", "small", "sub", "sup", "blockquote", "pre", "code", "a",
         "div", "span", "center", "font", "table", "thead", "tbody", "tfoot", "tr", "th", "td",
-        "caption",
+        "caption", "img",
     ];
 
     let tags: HashSet<&str> = TAGS.into_iter().collect();
@@ -731,6 +731,7 @@ pub(crate) fn sanitize_html(html: &str) -> String {
     tag_attributes.insert("th", ["colspan", "rowspan"].into_iter().collect());
     tag_attributes.insert("td", ["colspan", "rowspan"].into_iter().collect());
     tag_attributes.insert("font", ["color", "face", "size"].into_iter().collect());
+    tag_attributes.insert("img", ["src", "alt", "title"].into_iter().collect());
     // Presentational layout attributes email relies on. None execute code or
     // fetch anything.
     let generic: HashSet<&str> = [
@@ -740,14 +741,69 @@ pub(crate) fn sanitize_html(html: &str) -> String {
     .collect();
     let url_schemes: HashSet<&str> = ["http", "https", "mailto"].into_iter().collect();
 
-    ammonia::Builder::default()
+    let cleaned = ammonia::Builder::default()
         .tags(tags)
         .generic_attributes(generic)
         .tag_attributes(tag_attributes)
         .url_schemes(url_schemes)
         .link_rel(Some("noopener noreferrer"))
         .clean(html)
-        .to_string()
+        .to_string();
+
+    // Images stay inert until the reader asks for them: the real URL is moved
+    // to `data-ni-src` and `src` becomes a transparent pixel.
+    neutralize_images(&cleaned)
+}
+
+/// A 1x1 transparent GIF, shown while an image is blocked.
+const TRANSPARENT_PIXEL: &str =
+    "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+/// Rewrite every `<img ... src="URL" ...>` so the URL lives in `data-ni-src`
+/// and `src` is a transparent pixel, adding lazy loading and no-referrer. The
+/// input is ammonia's normalized output, where attribute values never contain a
+/// raw double quote.
+fn neutralize_images(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + 32);
+    let mut i = 0;
+    while i < html.len() {
+        let Some(rel) = lower[i..].find("<img") else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let start = i + rel;
+        out.push_str(&html[i..start]);
+        let Some(tag_rel) = lower[start..].find('>') else {
+            out.push_str(&html[start..]);
+            break;
+        };
+        let end = start + tag_rel;
+        out.push_str(&rewrite_img_tag(&html[start..=end]));
+        i = end + 1;
+    }
+    out
+}
+
+/// Neutralize one `<img ...>` tag, or return it unchanged when it has no src.
+fn rewrite_img_tag(tag: &str) -> String {
+    const SRC: &str = " src=\"";
+    let Some(idx) = tag.find(SRC) else {
+        return tag.to_string();
+    };
+    let value_start = idx + SRC.len();
+    let Some(quote) = tag[value_start..].find('"') else {
+        return tag.to_string();
+    };
+    let url = &tag[value_start..value_start + quote];
+    if url == TRANSPARENT_PIXEL {
+        return tag.to_string();
+    }
+    let before = &tag[..idx];
+    let after = &tag[value_start + quote + 1..];
+    format!(
+        "{before} data-ni-src=\"{url}\" src=\"{TRANSPARENT_PIXEL}\" loading=\"lazy\" referrerpolicy=\"no-referrer\"{after}"
+    )
 }
 
 /// Insert the message and its attachments in one transaction. Any failure rolls
@@ -1160,7 +1216,8 @@ mod tests {
         assert!(!body_html.contains("script"), "script stripped: {body_html}");
         assert!(!body_html.contains("onclick"), "event handler stripped");
         assert!(!body_html.contains("style="), "inline style stripped");
-        assert!(!body_html.contains("<img"), "remote image removed");
+        assert!(body_html.contains("data-ni-src=\"http://x/y.png\""), "remote image parked");
+        assert!(!body_html.contains(" src=\"http"), "remote image not loaded");
         assert!(
             body_html.contains("rel=\"noopener noreferrer\""),
             "links carry rel: {body_html}"
@@ -1187,11 +1244,26 @@ mod tests {
         assert!(cleaned.contains("width=\"600\""), "presentational width kept");
         assert!(!cleaned.contains("marquee"), "unlisted tag dropped");
         assert!(!cleaned.contains("script"));
-        assert!(!cleaned.contains("<img"));
+        assert!(cleaned.contains("<img"), "img kept but neutralized");
+        assert!(cleaned.contains("data-ni-src=\"http://x/y.png\""), "real url parked");
+        assert!(cleaned.contains("src=\"data:image/gif"), "transparent pixel in src");
+        assert!(!cleaned.contains(" src=\"http"), "real url not in src");
         assert!(!cleaned.contains("style="));
         assert!(!cleaned.contains("onmouseover"));
         assert!(cleaned.contains("rel=\"noopener noreferrer\""));
         assert!(!cleaned.contains("javascript:"), "bad scheme rejected");
+    }
+
+    #[test]
+    fn images_are_neutralized_until_loaded() {
+        let cleaned = neutralize_images(
+            "<p>hi</p><img src=\"https://cdn.example.com/a.png\" alt=\"x\" width=\"80\"><img>",
+        );
+        assert!(cleaned.contains("data-ni-src=\"https://cdn.example.com/a.png\""));
+        assert!(cleaned.contains("referrerpolicy=\"no-referrer\""));
+        assert!(cleaned.contains("<img>"), "a src-less image is unchanged");
+        // Running it again must not nest or overwrite the parked url.
+        assert_eq!(neutralize_images(&cleaned), cleaned);
     }
 
     #[test]
