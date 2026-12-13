@@ -52,6 +52,24 @@ function messageOf(error: unknown, fallback: string): string {
   return typeof message === "string" && message.length > 0 ? message : fallback;
 }
 
+/** The supporting line under a folder's empty state. */
+function emptyHint(mailbox: Mailbox, address: string | null): string {
+  switch (mailbox) {
+    case "starred":
+      return "Star a message to keep it here.";
+    case "sent":
+      return "Messages you send appear here.";
+    case "drafts":
+      return "Messages you start and do not send are saved here.";
+    case "archive":
+      return "Messages you archive appear here.";
+    default:
+      return address
+        ? `Messages sent to ${address} appear here as they arrive.`
+        : "Messages for this account appear here as they arrive.";
+  }
+}
+
 /** Present a stored draft as a list row. The recipient stands in for the sender. */
 function draftToSummary(draft: Draft): MessageSummary {
   return {
@@ -94,6 +112,9 @@ const MAILBOX_EMPTY: Record<Mailbox, string> = {
   drafts: "No drafts yet",
   archive: "Nothing archived yet",
 };
+
+/** The mailbox order shown in the mobile rail. */
+const MOBILE_MAILBOXES: Mailbox[] = ["inbox", "starred", "sent", "drafts", "archive"];
 
 interface MailViewProps {
   username: string | null;
@@ -883,6 +904,7 @@ export function MailView({
             onCompose={() => openCompose()}
             onOpenAccounts={() => setSheetOpen(true)}
             onOpenSearch={() => setView("search")}
+            onMailboxChange={changeMailbox}
           />
         )}
 
@@ -1112,9 +1134,7 @@ function MailList({
           <Icon icon={mail} className="mx-auto size-8 text-nm-ink-3" />
           <p className="text-[13.5px] font-medium text-nm-ink-strong">{emptyLabel}</p>
           <p className="text-[13px] text-nm-ink-2">
-            {address
-              ? `Messages sent to ${address} appear here as they arrive.`
-              : "Messages for this account appear here as they arrive."}
+            {emptyHint(mailbox, address)}
           </p>
         </div>
       </div>
@@ -1213,6 +1233,7 @@ interface MobileListProps {
   onCompose: () => void;
   onOpenAccounts: () => void;
   onOpenSearch: () => void;
+  onMailboxChange: (mailbox: Mailbox) => void;
 }
 
 /** The mobile inbox: large title, account pill, search field, rows. */
@@ -1230,6 +1251,7 @@ function MobileInbox({
   onCompose,
   onOpenAccounts,
   onOpenSearch,
+  onMailboxChange,
 }: MobileListProps) {
   const groups = groupByDay(messages);
   return (
@@ -1275,6 +1297,32 @@ function MobileInbox({
         </button>
       </div>
 
+      <div className="flex shrink-0 gap-1.5 overflow-x-auto px-4 pb-2">
+        {MOBILE_MAILBOXES.map((item) => {
+          const active = mailbox === item;
+          return (
+            <button
+              key={item}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => onMailboxChange(item)}
+              className={cn(
+                "flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors",
+                active
+                  ? "bg-nm-select font-medium text-nm-ink-strong"
+                  : "text-nm-ink-2 hover:bg-nm-hover",
+              )}
+            >
+              <Icon
+                icon={MAILBOX_ICON[item]}
+                className={cn("size-3.5", active ? "text-nm-ink-strong" : "text-nm-ink-3")}
+              />
+              {MAILBOX_TITLE[item]}
+            </button>
+          );
+        })}
+      </div>
+
       {sentFrom ? (
         <p role="status" className="px-4 py-1.5 text-[12.5px] text-nm-ink-2">
           Message sent from {sentFrom}.
@@ -1293,11 +1341,9 @@ function MobileInbox({
           <div className="flex h-full items-center justify-center p-8 text-center">
             <div className="space-y-1.5">
               <p className="text-[13.5px] font-medium text-nm-ink-strong">{emptyLabel}</p>
-              {selected ? (
-                <p className="text-[13px] text-nm-ink-2">
-                  Messages sent to {selected.address} appear here.
-                </p>
-              ) : null}
+              <p className="text-[13px] text-nm-ink-2">
+                {emptyHint(mailbox, selected?.address ?? null)}
+              </p>
             </div>
           </div>
         ) : (
