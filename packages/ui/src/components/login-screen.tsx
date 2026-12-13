@@ -43,10 +43,6 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
         <h1 className="text-[26px] font-semibold tracking-[-0.025em] text-nm-ink-strong">
           Log in
         </h1>
-        <p className="mt-1.5 text-[13.5px] text-nm-ink-2">
-          Enter your username and password. The password is never stored; your session is kept in
-          the platform session store.
-        </p>
         <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="username" className="text-[12.5px] font-medium text-nm-ink-2">
