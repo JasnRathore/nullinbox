@@ -11,6 +11,7 @@ export { default as file } from "@iconify-icons/coolicons/file";
 export { default as filter } from "@iconify-icons/coolicons/filter";
 export { default as inbox } from "@iconify-icons/coolicons/inbox";
 export { default as key } from "@iconify-icons/coolicons/key";
+export { default as logOut } from "@iconify-icons/coolicons/log-out";
 export { default as mail } from "@iconify-icons/coolicons/mail";
 export { default as monitor } from "@iconify-icons/coolicons/monitor";
 export { default as moon } from "@iconify-icons/coolicons/moon";

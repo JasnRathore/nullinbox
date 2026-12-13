@@ -5,8 +5,7 @@ import type { Account, Label, LabelColor } from "@nullinbox/client";
 import { MailAvatar } from "./avatar";
 import { ThemeToggle } from "./theme-toggle";
 import { Input } from "./ui/input";
-import { MenuDivider, MenuItem, Popover } from "./ui/menu";
-import { archive, file, inbox, mail, moreHorizontal, paperPlane, pencil, plus, shield, star, trash } from "../lib/icons";
+import { archive, file, inbox, logOut, mail, paperPlane, pencil, plus, shield, star, trash } from "../lib/icons";
 import { LABEL_COLORS, LABEL_DOT, LABEL_SWATCH } from "../lib/labels";
 import { cn } from "../lib/utils";
 
@@ -110,7 +109,6 @@ export function AccountSidebar({
   const [name, setName] = useState("");
   const [color, setColor] = useState<LabelColor>("purple");
   const [saving, setSaving] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
 
   async function submitLabel() {
     const trimmed = name.trim();
@@ -362,43 +360,20 @@ export function AccountSidebar({
         ) : null}
       </div>
 
-      <div className="relative mt-2 flex items-center justify-between border-t border-nm-line px-[6px] pt-2">
-        <ThemeToggle />
-        <button
-          type="button"
-          aria-label="More options"
-          title="More options"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-          className="flex size-[26px] items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink"
-        >
-          <Icon icon={moreHorizontal} className="size-[15px]" />
-        </button>
-        <Popover open={menuOpen} onClose={() => setMenuOpen(false)}>
-          {isAdmin ? (
-            <>
-              <MenuItem
-                icon={shield}
-                onSelect={() => {
-                  setMenuOpen(false);
-                  onOpenAdmin();
-                }}
-              >
-                Admin
-              </MenuItem>
-              <MenuDivider />
-            </>
-          ) : null}
-          <MenuItem
-            onSelect={() => {
-              setMenuOpen(false);
-              onLogout();
-            }}
-          >
-            Log out
-          </MenuItem>
-        </Popover>
+      <div className="mt-2 border-t border-nm-line pt-1">
+        {isAdmin ? (
+          <Row active={false} onClick={onOpenAdmin} className="h-[30px]">
+            <Icon icon={shield} className="size-[17px] shrink-0 text-nm-ink-2" />
+            <span className="flex-1 truncate">Admin</span>
+          </Row>
+        ) : null}
+        <Row active={false} onClick={onLogout} className="h-[30px]">
+          <Icon icon={logOut} className="size-[17px] shrink-0 text-nm-ink-2" />
+          <span className="flex-1 truncate">Log out</span>
+        </Row>
+        <div className="px-[2px] pt-1.5">
+          <ThemeToggle />
+        </div>
       </div>
     </aside>
   );

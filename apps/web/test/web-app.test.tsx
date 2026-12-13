@@ -26,12 +26,13 @@ afterEach(cleanup);
 const createdAt = "2026-12-09T00:00:00.000Z";
 
 /** A stateful fake: login flips the auth status the shell reads back. */
-function fakeClient(): MailClient {
+function fakeClient(options: { isAdmin?: boolean } = {}): MailClient {
+  const admin = options.isAdmin ?? false;
   let authenticated = false;
   const auth = (): { authenticated: boolean; domain: string | null; isAdmin: boolean } => ({
     authenticated,
     domain: authenticated ? "nullinbox.fun" : null,
-    isAdmin: false,
+    isAdmin: admin,
   });
 
   return {
@@ -62,9 +63,9 @@ function fakeClient(): MailClient {
     deleteMessage: async () => {},
     pollNow: async () => {},
     sendEmail: async () => ({ id: "sent_1" }),
-    adminListUsers: async () => [],
+    adminListUsers: async () => [{ id: 1, username: "alice", isAdmin: true, createdAt }],
     adminCreateUser: async (username, _password, isAdmin) => ({
-      id: 1,
+      id: 2,
       username,
       isAdmin,
       createdAt,
@@ -111,5 +112,28 @@ describe("web app shell", () => {
       (await screen.findAllByText("jazz-hornet-42@nullinbox.fun", { exact: false })).length,
     ).toBeGreaterThan(0);
     expect(await screen.findByText("Your mail list is empty")).toBeTruthy();
+  });
+
+  it("opens the admin panel for an admin and lists users", async () => {
+    const user = userEvent.setup();
+    render(
+      <MailClientProvider client={fakeClient({ isAdmin: true })}>
+        <ThemeProvider>
+          <AppShell />
+        </ThemeProvider>
+      </MailClientProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Log in" })).toBeTruthy();
+    await user.type(screen.getByLabelText("Username"), "alice");
+    await user.type(screen.getByLabelText("Password"), "hunter2");
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+
+    await user.click(await screen.findByRole("button", { name: "Admin" }));
+
+    expect(await screen.findByRole("heading", { name: "Admin" })).toBeTruthy();
+    expect(await screen.findByText("alice")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create user" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Revoke admin" })).toBeTruthy();
   });
 });

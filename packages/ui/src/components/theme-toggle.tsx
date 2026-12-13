@@ -11,19 +11,15 @@ const OPTIONS: { value: Theme; label: string; icon: typeof monitor }[] = [
 ];
 
 /**
- * Three icon-only appearance buttons at the Notion scale. The active choice
- * carries the selection ground. See docs/DESIGN.md decision 14 and context.md
- * section 5.
+ * The appearance control: three equal icon buttons at the Notion scale, the
+ * active choice carrying the selection ground. It fills the sidebar footer. See
+ * docs/DESIGN.md decision 14 and context.md section 5.
  */
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
 
   return (
-    <div
-      role="group"
-      aria-label="Appearance"
-      className="flex items-center gap-0.5"
-    >
+    <div role="group" aria-label="Appearance" className="flex w-full items-center gap-0.5">
       {OPTIONS.map((option) => {
         const selected = theme === option.value;
         return (
@@ -39,7 +35,7 @@ export function ThemeToggle() {
               });
             }}
             className={cn(
-              "flex size-[26px] items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink",
+              "flex h-[26px] flex-1 items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink",
               selected && "bg-nm-select text-nm-ink-strong",
             )}
           >
