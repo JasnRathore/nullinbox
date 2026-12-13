@@ -256,7 +256,7 @@ export function ReadingView({
             <div className="mt-6 border-t border-nm-line pt-6">
               {message.bodyHtml ? (
                 <div
-                  className="min-w-0 max-w-full space-y-3 break-words [overflow-wrap:anywhere] text-[15.5px] leading-[1.72] text-nm-ink [&_a]:text-nm-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-nm-line [&_blockquote]:pl-3 [&_blockquote]:text-nm-ink-2 [&_code]:rounded [&_code]:bg-nm-field [&_code]:px-1 [&_h1]:text-[19px] [&_h1]:font-semibold [&_h2]:text-[17px] [&_h2]:font-semibold [&_hr]:border-nm-line [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-3 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-nm-field [&_pre]:p-3 [&_table]:border-collapse [&_td]:break-words [&_th]:break-words [&_img]:h-auto [&_img]:max-w-full [&_ul]:list-disc [&_ul]:pl-5"
+                  className="min-w-0 max-w-full space-y-3 break-words [overflow-wrap:anywhere] text-[15.5px] leading-[1.72] text-nm-ink [&_a]:text-nm-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-nm-line [&_blockquote]:pl-3 [&_blockquote]:text-nm-ink-2 [&_code]:rounded [&_code]:bg-nm-field [&_code]:px-1 [&_h1]:text-[19px] [&_h1]:font-semibold [&_h2]:text-[17px] [&_h2]:font-semibold [&_hr]:border-nm-line [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-3 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-nm-field [&_pre]:p-3 [&_table]:mx-auto [&_table]:max-w-full [&_table]:border-collapse [&_td]:break-words [&_th]:break-words [&_img]:h-auto [&_img]:max-w-full [&_ul]:list-disc [&_ul]:pl-5"
                   // The body is sanitized before it reaches this view. See decision 13.
                   dangerouslySetInnerHTML={{ __html: message.bodyHtml }}
                 />

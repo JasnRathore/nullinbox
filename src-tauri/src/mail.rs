@@ -715,10 +715,11 @@ fn parse_iso8601(raw: &str) -> Option<String> {
 /// styles, and every event handler are removed. Links always carry
 /// `rel="noopener noreferrer"`.
 pub(crate) fn sanitize_html(html: &str) -> String {
-    const TAGS: [&str; 28] = [
+    const TAGS: [&str; 38] = [
         "p", "br", "hr", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b",
-        "em", "i", "s", "del", "blockquote", "pre", "code", "a", "table", "thead", "tbody", "tr",
-        "th", "td",
+        "em", "i", "u", "s", "del", "small", "sub", "sup", "blockquote", "pre", "code", "a",
+        "div", "span", "center", "font", "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+        "caption",
     ];
 
     let tags: HashSet<&str> = TAGS.into_iter().collect();
@@ -726,13 +727,22 @@ pub(crate) fn sanitize_html(html: &str) -> String {
     // `rel` is not listed here: ammonia's `link_rel` adds it and rejects a
     // builder that also allowlists it.
     tag_attributes.insert("a", ["href"].into_iter().collect());
+    tag_attributes.insert("table", ["cellpadding", "cellspacing", "border"].into_iter().collect());
     tag_attributes.insert("th", ["colspan", "rowspan"].into_iter().collect());
     tag_attributes.insert("td", ["colspan", "rowspan"].into_iter().collect());
+    tag_attributes.insert("font", ["color", "face", "size"].into_iter().collect());
+    // Presentational layout attributes email relies on. None execute code or
+    // fetch anything.
+    let generic: HashSet<&str> = [
+        "align", "valign", "dir", "width", "height", "bgcolor",
+    ]
+    .into_iter()
+    .collect();
     let url_schemes: HashSet<&str> = ["http", "https", "mailto"].into_iter().collect();
 
     ammonia::Builder::default()
         .tags(tags)
-        .generic_attributes(HashSet::new())
+        .generic_attributes(generic)
         .tag_attributes(tag_attributes)
         .url_schemes(url_schemes)
         .link_rel(Some("noopener noreferrer"))
@@ -1164,14 +1174,18 @@ mod tests {
     #[test]
     fn sanitizer_allowlist_matches_the_doc() {
         let cleaned = sanitize_html(
-            "<div><p>ok</p><script>bad()</script><img src=\"http://x/y.png\"></div>\
+            "<div align=\"center\"><p>ok</p><script>bad()</script><img src=\"http://x/y.png\"></div>\
+             <marquee>drop me</marquee>\
              <span style=\"color:red\" onmouseover=\"x()\">styled</span>\
+             <table width=\"600\" bgcolor=\"#fff\"><tr><td colspan=\"2\">cell</td></tr></table>\
              <a href=\"https://e.com\" rel=\"opener\">link</a>\
              <a href=\"javascript:alert(1)\">bad</a>",
         );
 
         assert!(cleaned.contains("<p>ok</p>"));
-        assert!(!cleaned.contains("<div>"), "unlisted tag dropped");
+        assert!(cleaned.contains("<div align=\"center\">"), "layout tag kept");
+        assert!(cleaned.contains("width=\"600\""), "presentational width kept");
+        assert!(!cleaned.contains("marquee"), "unlisted tag dropped");
         assert!(!cleaned.contains("script"));
         assert!(!cleaned.contains("<img"));
         assert!(!cleaned.contains("style="));
