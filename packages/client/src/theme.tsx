@@ -31,7 +31,11 @@ function systemPrefersDark(): boolean {
  */
 function applyTheme(theme: Theme) {
   const dark = theme === "dark" || (theme === "system" && systemPrefersDark());
-  document.documentElement.classList.toggle("dark", dark);
+  const root = document.documentElement;
+  root.classList.toggle("dark", dark);
+  // The stored choice and the resolved palette, per context.md section 8.
+  root.dataset.themeMode = theme;
+  root.dataset.theme = dark ? "dark" : "light";
 }
 
 /**

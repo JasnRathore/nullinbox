@@ -159,6 +159,7 @@ export function loginPost(request: Request, deps: Deps): Promise<Response> {
       expiresAt,
       domain: deps.env.domain,
       isAdmin: user.isAdmin,
+      username: user.username,
     });
   }, deps);
 }

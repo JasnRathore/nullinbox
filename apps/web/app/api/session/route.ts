@@ -36,7 +36,13 @@ export async function POST(request: NextRequest): Promise<Response> {
     return response;
   }
 
-  let payload: { token?: unknown; domain?: unknown; isAdmin?: unknown; expiresAt?: unknown };
+  let payload: {
+    token?: unknown;
+    domain?: unknown;
+    isAdmin?: unknown;
+    expiresAt?: unknown;
+    username?: unknown;
+  };
   try {
     payload = (await response.json()) as typeof payload;
   } catch {
@@ -50,6 +56,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     authenticated: true,
     domain: payload.domain,
     isAdmin: payload.isAdmin === true,
+    username: typeof payload.username === "string" ? payload.username : undefined,
   });
   result.cookies.set(
     SESSION_COOKIE,
@@ -93,9 +100,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
 
   let isAdmin = false;
+  let username: string | undefined;
   try {
-    const data = (await response.json()) as { isAdmin?: unknown };
+    const data = (await response.json()) as { isAdmin?: unknown; username?: unknown };
     isAdmin = data.isAdmin === true;
+    username = typeof data.username === "string" ? data.username : undefined;
   } catch {
     isAdmin = false;
   }
@@ -107,7 +116,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     domain = null;
   }
 
-  return NextResponse.json({ authenticated: true, domain, isAdmin });
+  return NextResponse.json({ authenticated: true, domain, isAdmin, username });
 }
 
 /** Log out. Clears the cookie; the native bearer path is unaffected. */

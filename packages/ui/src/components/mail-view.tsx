@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import {
   useMailClient,
@@ -10,13 +10,35 @@ import {
   type MessageSummary,
 } from "@nullinbox/client";
 
-import { ComposeDialog } from "./compose";
+import { AccountsSheet } from "./accounts-sheet";
+import { AccountSidebar, type LabelFilter, type Mailbox } from "./account-sidebar";
+import { MailAvatar } from "./avatar";
+import { ComposeView } from "./compose";
 import { ConfirmDialog } from "./confirm-dialog";
-import { AccountSidebar, type LabelFilter } from "./account-sidebar";
+import { MobileSettings } from "./mobile-settings";
 import { ReadingView } from "./reading-view";
-import { Button } from "./ui/button";
-import { mail, paperclip, paperPlane, plus, reload, shieldWarning, trash } from "../lib/icons";
+import { SearchView } from "./search-view";
+import {
+  archive,
+  chevronDown,
+  file,
+  filter as filterIcon,
+  inbox,
+  mail,
+  moreHorizontal,
+  paperPlane,
+  pencil,
+  plus,
+  reload,
+  search as searchIcon,
+  settings as settingsIcon,
+  shieldWarning,
+  star,
+} from "../lib/icons";
+import { formatListTime, groupByDay, senderName } from "../lib/format";
 import { LABEL_CHIP } from "../lib/labels";
+import { useIsDesktop } from "../lib/use-media";
+import { MenuDivider, MenuItem, Popover } from "./ui/menu";
 import { cn } from "../lib/utils";
 
 function messageOf(error: unknown, fallback: string): string {
@@ -24,26 +46,55 @@ function messageOf(error: unknown, fallback: string): string {
   return typeof message === "string" && message.length > 0 ? message : fallback;
 }
 
-/** A short local rendering of the stored ISO 8601 timestamp. */
-function formatReceivedAt(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+type View = "list" | "message" | "compose" | "search" | "settings";
+
+const MAILBOX_TITLE: Record<Mailbox, string> = {
+  inbox: "Inbox",
+  starred: "Starred",
+  sent: "Sent",
+  drafts: "Drafts",
+  archive: "Archive",
+};
+
+const MAILBOX_ICON: Record<Mailbox, typeof inbox> = {
+  inbox,
+  starred: star,
+  sent: paperPlane,
+  drafts: file,
+  archive,
+};
+
+const MAILBOX_EMPTY: Record<Mailbox, string> = {
+  inbox: "Your mail list is empty",
+  starred: "No starred mail yet",
+  sent: "No sent mail yet",
+  drafts: "No drafts yet",
+  archive: "Nothing archived yet",
+};
+
+interface MailViewProps {
+  username: string | null;
+  isAdmin: boolean;
+  onOpenAdmin: () => void;
+  onLogout: () => void;
+  onSessionExpired: () => void;
 }
 
 /**
- * The configured view: account sidebar on the left, the selected account's
- * mail list on the right. The list reloads on a completed poll; a poll auth
- * failure shows an attention banner until the next refresh. See
- * docs/ARCHITECTURE.md, "Events".
+ * The mail surface: a desktop sidebar plus one content column, or the mobile
+ * inbox, search, settings, message, and compose screens. Two panes maximum. See
+ * context.md sections 5 and 6 and docs/ARCHITECTURE.md, "Events".
  */
 export function MailView({
+  username,
+  isAdmin,
+  onOpenAdmin,
+  onLogout,
   onSessionExpired,
-}: {
-  /** Returns the shell to the login state, e.g. after an expired send. */
-  onSessionExpired: () => void;
-}) {
+}: MailViewProps) {
   const client = useMailClient();
+  const isDesktop = useIsDesktop();
+
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -52,30 +103,30 @@ export function MailView({
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Account | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [composeOpen, setComposeOpen] = useState(false);
   const [sentFrom, setSentFrom] = useState<string | null>(null);
+
+  const [mailbox, setMailbox] = useState<Mailbox>("inbox");
+  const [view, setView] = useState<View>("list");
+  const [composeSeed, setComposeSeed] = useState<{ to?: string; subject?: string }>({});
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [headerMenu, setHeaderMenu] = useState(false);
 
   const [messages, setMessages] = useState<MessageSummary[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Labels are optional: the runtime exposes them or the UI hides them.
   const labelsAvailable = typeof client.listLabels === "function";
   const [labels, setLabels] = useState<Label[]>([]);
   const [labelFilter, setLabelFilter] = useState<LabelFilter>("all");
   const [labelError, setLabelError] = useState<string | null>(null);
   const [labelActionError, setLabelActionError] = useState<string | null>(null);
 
-  // The reading view is a separate view. Opening a message loads its full
-  // content and marks it read. See docs/DESIGN.md decision 9 and docs/STATES.md,
-  // "Message flow".
   const [openMessageId, setOpenMessageId] = useState<number | null>(null);
   const [openMessage, setOpenMessage] = useState<MessageFull | null>(null);
   const [openMessageLoading, setOpenMessageLoading] = useState(false);
   const [openMessageError, setOpenMessageError] = useState<string | null>(null);
 
-  // A pending permanent delete, from the mail list or the reading view.
   const [pendingDeleteMessage, setPendingDeleteMessage] = useState<{
     id: number;
     label: string;
@@ -83,14 +134,10 @@ export function MailView({
   const [deletingMessage, setDeletingMessage] = useState(false);
   const [deleteMessageError, setDeleteMessageError] = useState<string | null>(null);
 
-  // The event listener reads the live selection without resubscribing.
   const selectedIdRef = useRef<number | null>(null);
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
-
-  // The startup poll runs before this view subscribes, so the view asks for
-  // one cycle after subscribing. This keeps that to a single call.
   const startupPolled = useRef(false);
 
   useEffect(() => {
@@ -113,8 +160,6 @@ export function MailView({
     };
   }, [client]);
 
-  // Load the user's labels once. A runtime without label support leaves the
-  // list empty and the sidebar hides the section.
   useEffect(() => {
     if (typeof client.listLabels !== "function") return;
     let active = true;
@@ -134,14 +179,12 @@ export function MailView({
     };
   }, [client]);
 
-  // A sent confirmation is brief; clear it on its own.
   useEffect(() => {
     if (!sentFrom) return;
     const timer = window.setTimeout(() => setSentFrom(null), 5000);
     return () => window.clearTimeout(timer);
   }, [sentFrom]);
 
-  // Load the selected account's mail list, newest first.
   useEffect(() => {
     if (selectedId == null) {
       setMessages([]);
@@ -168,8 +211,6 @@ export function MailView({
     };
   }, [client, selectedId]);
 
-  // Reload the list when the new selection differs from the one that was
-  // current when the load started.
   const reloadMessages = useCallback(
     async (accountId: number) => {
       try {
@@ -188,11 +229,7 @@ export function MailView({
   );
 
   useEffect(() => {
-    // Subscribe to both events first, then ask for one cycle. The poll task
-    // runs at startup before this view mounts, so its auth failure can be
-    // dropped; this replay surfaces the current auth state on a cold start.
     const offRefresh = client.onMailRefresh(() => {
-      // A completed poll clears the attention banner.
       setAuthError(null);
       const accountId = selectedIdRef.current;
       if (accountId != null) void reloadMessages(accountId);
@@ -203,9 +240,7 @@ export function MailView({
 
     if (!startupPolled.current) {
       startupPolled.current = true;
-      void client.pollNow().catch(() => {
-        // A failed poll surfaces through its own events.
-      });
+      void client.pollNow().catch(() => {});
     }
 
     return () => {
@@ -213,11 +248,6 @@ export function MailView({
       offAuth();
     };
   }, [client, reloadMessages]);
-
-  // Switching accounts leaves the reading view for the mail list.
-  useEffect(() => {
-    setOpenMessageId(null);
-  }, [selectedId]);
 
   // Load the open message's full content and mark it read.
   useEffect(() => {
@@ -236,19 +266,14 @@ export function MailView({
       .then((full) => {
         if (!active) return;
         setOpenMessage(full);
-        // Mark read on open; the list shows it read once the write succeeds.
         void client
           .markRead(full.id, true)
           .then(() => {
             setMessages((current) =>
-              current.map((item) =>
-                item.id === full.id ? { ...item, isRead: true } : item,
-              ),
+              current.map((item) => (item.id === full.id ? { ...item, isRead: true } : item)),
             );
           })
-          .catch(() => {
-            // A failed mark-read must not hide the message; leave it unread.
-          });
+          .catch(() => {});
       })
       .catch((err) => {
         if (active) setOpenMessageError(messageOf(err, "Could not open the message."));
@@ -261,6 +286,18 @@ export function MailView({
     };
   }, [client, openMessageId]);
 
+  // ⌘K / Ctrl-K opens search, from any screen.
+  useEffect(() => {
+    function handleKey(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setView("search");
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, []);
+
   const handleAdd = useCallback(async () => {
     setError(null);
     setAdding(true);
@@ -268,6 +305,8 @@ export function MailView({
       const account = await client.addAccount();
       setAccounts((current) => [...current, account]);
       setSelectedId(account.id);
+      setSheetOpen(false);
+      setView("list");
     } catch (err) {
       setError(messageOf(err, "Could not add an account."));
     } finally {
@@ -331,9 +370,7 @@ export function MailView({
 
   const handleToggleLabel = useCallback(
     async (labelId: number, on: boolean) => {
-      if (typeof client.setMessageLabel !== "function" || openMessage === null) {
-        return;
-      }
+      if (typeof client.setMessageLabel !== "function" || openMessage === null) return;
       const messageId = openMessage.id;
       const previous = openMessage.labelIds ?? [];
       const next = on
@@ -342,9 +379,7 @@ export function MailView({
 
       setLabelActionError(null);
       setOpenMessage((current) =>
-        current !== null && current.id === messageId
-          ? { ...current, labelIds: next }
-          : current,
+        current !== null && current.id === messageId ? { ...current, labelIds: next } : current,
       );
       setMessages((current) =>
         current.map((message) =>
@@ -362,9 +397,7 @@ export function MailView({
         );
         setMessages((current) =>
           current.map((message) =>
-            message.id === messageId
-              ? { ...message, labelIds: previous }
-              : message,
+            message.id === messageId ? { ...message, labelIds: previous } : message,
           ),
         );
         setLabelActionError(messageOf(err, "Could not update the label."));
@@ -373,10 +406,42 @@ export function MailView({
     [client, openMessage],
   );
 
+  function showMessage(messageId: number) {
+    setOpenMessageId(messageId);
+    setView("message");
+  }
+
+  function switchAccount(id: number) {
+    setSelectedId(id);
+    setSheetOpen(false);
+    setOpenMessageId(null);
+    setView("list");
+  }
+
+  function changeMailbox(next: Mailbox) {
+    setMailbox(next);
+    setOpenMessageId(null);
+    setView("list");
+  }
+
+  function openCompose(seed: { to?: string; subject?: string } = {}) {
+    setComposeSeed(seed);
+    setView("compose");
+  }
+
+  function startReply(message: MessageFull) {
+    const subject = message.subject ?? "";
+    openCompose({
+      to: message.fromAddress,
+      subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`.trim(),
+    });
+  }
+
   function handleSent() {
     const account = accounts.find((item) => item.id === selectedId);
-    setComposeOpen(false);
     setSentFrom(account?.address ?? null);
+    setOpenMessageId(null);
+    setView("list");
   }
 
   function requestDelete(account: Account) {
@@ -392,10 +457,9 @@ export function MailView({
       await client.deleteAccount(pendingDelete.id);
       const remaining = accounts.filter((a) => a.id !== pendingDelete.id);
       setAccounts(remaining);
-      if (selectedId === pendingDelete.id) {
-        setSelectedId(remaining[0]?.id ?? null);
-      }
+      if (selectedId === pendingDelete.id) setSelectedId(remaining[0]?.id ?? null);
       setPendingDelete(null);
+      setSheetOpen(false);
     } catch (err) {
       setDeleteError(messageOf(err, "Could not delete the account."));
     } finally {
@@ -421,8 +485,8 @@ export function MailView({
     try {
       await client.deleteMessage(id);
       setMessages((current) => current.filter((item) => item.id !== id));
-      // If the deleted message was open, return to the mail list.
       setOpenMessageId((current) => (current === id ? null : current));
+      if (view === "message") setView("list");
       setPendingDeleteMessage(null);
     } catch (err) {
       setDeleteMessageError(messageOf(err, "Could not delete the message."));
@@ -431,293 +495,301 @@ export function MailView({
     }
   }
 
+  const selected = accounts.find((account) => account.id === selectedId) ?? null;
+  const unreadCount = messages.filter((message) => !message.isRead).length;
+  const labelsById = useMemo(
+    () => new Map(labels.map((label) => [label.id, label])),
+    [labels],
+  );
+  const visibleMessages = useMemo(() => {
+    if (mailbox !== "inbox") return [];
+    return messages.filter((message) => {
+      if (labelFilter === "all") return true;
+      if (labelFilter === "unread") return !message.isRead;
+      return (message.labelIds ?? []).includes(labelFilter);
+    });
+  }, [mailbox, messages, labelFilter]);
+
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+      <div className="flex h-full items-center justify-center bg-nm-bg text-[13.5px] text-nm-ink-2">
         Loading accounts...
       </div>
     );
   }
 
-  const selected = accounts.find((account) => account.id === selectedId) ?? null;
-  const activeLabel =
-    typeof labelFilter === "number"
-      ? (labels.find((label) => label.id === labelFilter) ?? null)
-      : null;
-  const labelsById = new Map(labels.map((label) => [label.id, label]));
-  const visibleMessages = messages.filter((message) => {
-    if (labelFilter === "all") return true;
-    if (labelFilter === "unread") return !message.isRead;
-    return (message.labelIds ?? []).includes(labelFilter);
-  });
+  const showTabs = !isDesktop && view !== "message" && view !== "compose";
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0 bg-nm-panel text-nm-ink">
       <AccountSidebar
+        username={username}
+        isAdmin={isAdmin}
         accounts={accounts}
         selectedId={selectedId}
+        mailbox={mailbox}
+        unreadCount={mailbox === "inbox" ? unreadCount : 0}
         adding={adding}
-        error={accounts.length === 0 ? null : error}
-        onSelect={setSelectedId}
-        onAdd={() => void handleAdd()}
-        onDelete={requestDelete}
+        error={error}
         labels={labels}
         labelsAvailable={labelsAvailable}
         labelFilter={labelFilter}
-        onFilterChange={setLabelFilter}
+        onSelect={switchAccount}
+        onMailboxChange={changeMailbox}
+        onFilterChange={(next) => {
+          setLabelFilter(next);
+          setMailbox("inbox");
+          setOpenMessageId(null);
+          setView("list");
+        }}
+        onCompose={() => openCompose()}
+        onAdd={() => void handleAdd()}
+        onDelete={requestDelete}
         onCreateLabel={handleCreateLabel}
         onDeleteLabel={(id) => void handleDeleteLabel(id)}
         labelError={labelError}
+        onOpenAdmin={onOpenAdmin}
+        onLogout={onLogout}
       />
 
-      <section className="flex min-w-0 flex-1 flex-col">
-        {selected && openMessageId != null ? (
+      <section className="relative flex min-w-0 flex-1 flex-col">
+        {view === "message" ? (
           <ReadingView
             message={openMessage}
             loading={openMessageLoading}
             error={openMessageError}
-            onBack={() => setOpenMessageId(null)}
+            onBack={() => {
+              setOpenMessageId(null);
+              setView("list");
+            }}
             onDelete={requestDeleteOpenMessage}
+            onReply={startReply}
             labels={labelsAvailable ? labels : undefined}
             onToggleLabel={
-              labelsAvailable
-                ? (labelId, on) => void handleToggleLabel(labelId, on)
-                : undefined
+              labelsAvailable ? (labelId, on) => void handleToggleLabel(labelId, on) : undefined
             }
             labelError={labelActionError}
           />
-        ) : selected ? (
+        ) : view === "compose" ? (
+          <ComposeView
+            accounts={accounts}
+            defaultAccountId={selected?.id ?? accounts[0]?.id ?? 0}
+            initialTo={composeSeed.to}
+            initialSubject={composeSeed.subject}
+            onSent={handleSent}
+            onSessionExpired={onSessionExpired}
+            onClose={() => setView("list")}
+          />
+        ) : view === "search" ? (
+          <SearchView
+            accounts={accounts}
+            labels={labels}
+            selectedAccountId={selectedId}
+            onBack={() => setView("list")}
+            onOpen={(message, accountId) => {
+              if (accountId !== selectedId) setSelectedId(accountId);
+              showMessage(message.id);
+            }}
+          />
+        ) : view === "settings" ? (
+          <MobileSettings
+            username={username}
+            accounts={accounts}
+            selectedId={selectedId}
+            adding={adding}
+            isAdmin={isAdmin}
+            onSelect={switchAccount}
+            onAdd={() => void handleAdd()}
+            onDelete={requestDelete}
+            onOpenAdmin={onOpenAdmin}
+            onLogout={onLogout}
+            onBack={() => setView("list")}
+          />
+        ) : accounts.length === 0 ? (
+          <NoAccounts
+            adding={adding}
+            error={error}
+            onAdd={() => void handleAdd()}
+          />
+        ) : isDesktop ? (
           <>
-            <header className="border-b px-6 py-4">
-              <h1 className="truncate text-lg font-semibold">{selected.name}</h1>
-              <p className="truncate text-sm text-muted-foreground">
-                {selected.address}
-              </p>
+            <header className="flex h-14 shrink-0 items-center justify-between border-b border-nm-line px-3">
+              <div className="flex items-center gap-2 pl-1">
+                <Icon
+                  icon={MAILBOX_ICON[mailbox]}
+                  className="size-4 text-nm-ink-2"
+                />
+                <h1 className="text-[15px] font-semibold text-nm-ink-strong">
+                  {MAILBOX_TITLE[mailbox]}
+                </h1>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setView("search")}
+                  className="flex h-8 items-center gap-2 rounded-md border border-nm-line-2 px-2.5 text-[13px] text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink"
+                >
+                  <Icon icon={searchIcon} className="size-4" />
+                  Search mail
+                  <kbd className="rounded border border-nm-line-2 px-1 text-[10.5px] text-nm-ink-3">
+                    ⌘K
+                  </kbd>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Filter unread"
+                  title="Filter unread"
+                  aria-pressed={labelFilter === "unread"}
+                  onClick={() =>
+                    setLabelFilter((current) => (current === "unread" ? "all" : "unread"))
+                  }
+                  className={cn(
+                    "flex size-8 items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink",
+                    labelFilter === "unread" && "bg-nm-select text-nm-ink-strong",
+                  )}
+                >
+                  <Icon icon={filterIcon} className="size-4" />
+                </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-label="More"
+                    title="More"
+                    aria-haspopup="menu"
+                    aria-expanded={headerMenu}
+                    onClick={() => setHeaderMenu((open) => !open)}
+                    className="flex size-8 items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink"
+                  >
+                    <Icon icon={moreHorizontal} className="size-4" />
+                  </button>
+                  <Popover open={headerMenu} onClose={() => setHeaderMenu(false)}>
+                    <MenuItem
+                      icon={pencil}
+                      onSelect={() => {
+                        setHeaderMenu(false);
+                        openCompose();
+                      }}
+                    >
+                      Compose
+                    </MenuItem>
+                    <MenuItem
+                      icon={reload}
+                      onSelect={() => {
+                        setHeaderMenu(false);
+                        void handleRefresh();
+                      }}
+                    >
+                      Refresh mail
+                    </MenuItem>
+                    <MenuDivider />
+                    <MenuItem
+                      icon={plus}
+                      onSelect={() => {
+                        setHeaderMenu(false);
+                        void handleAdd();
+                      }}
+                    >
+                      Add account
+                    </MenuItem>
+                  </Popover>
+                </div>
+              </div>
             </header>
             {sentFrom ? (
               <p
                 role="status"
-                className="border-b bg-muted/40 px-6 py-2 text-sm text-muted-foreground"
+                className="border-b border-nm-line px-3 py-1.5 text-[12.5px] text-nm-ink-2"
               >
                 Message sent from {sentFrom}.
               </p>
             ) : null}
-            {authError ? (
-              <div
-                role="alert"
-                className="flex items-start gap-2 border-b bg-destructive/10 px-6 py-3 text-sm text-destructive"
-              >
-                <Icon icon={shieldWarning} className="mt-0.5 size-4 shrink-0" />
-                <div>
-                  <p className="font-medium">Mail sync is paused</p>
-                  <p className="text-destructive/90">{authError}</p>
-                </div>
-              </div>
-            ) : null}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex items-center justify-between gap-2 px-6 py-3">
-                <h2 className="text-sm font-medium">
-                  {activeLabel
-                    ? `Label: ${activeLabel.name}`
-                    : labelFilter === "unread"
-                      ? "Unread mail"
-                      : "Mail list"}
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">
-                    {visibleMessages.length}
-                  </span>
-                </h2>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-8"
-                    aria-label="Refresh mail"
-                    title="Refresh mail"
-                    onClick={() => void handleRefresh()}
-                  >
-                    <Icon icon={reload} className="size-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setComposeOpen(true)}
-                  >
-                    <Icon icon={paperPlane} />
-                    Compose
-                  </Button>
-                </div>
-              </div>
-
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                {messagesLoading && messages.length === 0 ? (
-                  <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-                    Loading mail...
-                  </div>
-                ) : messagesError ? (
-                  <div className="flex h-full items-center justify-center p-8 text-center">
-                    <p role="alert" className="text-sm text-destructive">
-                      {messagesError}
-                    </p>
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="flex h-full items-center justify-center p-8 text-center">
-                    <div className="max-w-sm space-y-2">
-                      <Icon
-                        icon={mail}
-                        className="mx-auto size-10 text-muted-foreground"
-                      />
-                      <p className="text-sm font-medium">Your mail list is empty</p>
-                      <p className="text-sm text-muted-foreground">
-                        Messages for this account appear here as they arrive.
-                        Use Refresh to check now.
-                      </p>
-                    </div>
-                  </div>
-                ) : visibleMessages.length === 0 ? (
-                  <div className="flex h-full items-center justify-center p-8 text-center">
-                    <div className="max-w-sm space-y-2">
-                      <Icon
-                        icon={mail}
-                        className="mx-auto size-10 text-muted-foreground"
-                      />
-                      <p className="text-sm font-medium">
-                        No messages match this filter
-                      </p>
-                      <p className="text-sm text-muted-foreground">
-                        Choose All mail in the sidebar to see every message for
-                        this account.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <ul className="divide-y">
-                    {visibleMessages.map((message) => (
-                      <li
-                        key={message.id}
-                        className="flex items-start gap-2 py-3 pl-6 pr-3 hover:bg-accent/50"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setOpenMessageId(message.id)}
-                          className="flex min-w-0 flex-1 items-start gap-3 text-left"
-                        >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              "mt-2 size-2 shrink-0 rounded-full",
-                              message.isRead ? "bg-transparent" : "bg-primary",
-                            )}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline justify-between gap-3">
-                              <span
-                                className={cn(
-                                  "truncate text-sm",
-                                  message.isRead
-                                    ? "text-foreground"
-                                    : "font-semibold text-foreground",
-                                )}
-                              >
-                                {message.fromAddress}
-                              </span>
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {formatReceivedAt(message.receivedAt)}
-                              </span>
-                            </div>
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span
-                                className={cn(
-                                  "truncate text-sm",
-                                  message.isRead
-                                    ? "text-muted-foreground"
-                                    : "text-foreground",
-                                )}
-                              >
-                                {message.subject || "(no subject)"}
-                              </span>
-                              {message.hasAttachments ? (
-                                <Icon
-                                  icon={paperclip}
-                                  className="size-3.5 shrink-0 text-muted-foreground"
-                                  aria-label="Has attachments"
-                                />
-                              ) : null}
-                            </div>
-                            {(message.labelIds ?? []).length > 0 ? (
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                {(message.labelIds ?? []).map((labelId) => {
-                                  const label = labelsById.get(labelId);
-                                  if (!label) return null;
-                                  return (
-                                    <span
-                                      key={labelId}
-                                      className={cn(
-                                        "rounded-full px-1.5 py-0.5 text-[11px] font-medium",
-                                        LABEL_CHIP[label.color],
-                                      )}
-                                    >
-                                      {label.name}
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            ) : null}
-                          </div>
-                          {message.isRead ? null : (
-                            <span className="sr-only">Unread</span>
-                          )}
-                        </button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-8 shrink-0"
-                          aria-label="Delete message"
-                          title="Delete message"
-                          onClick={() =>
-                            requestDeleteMessage(
-                              message.id,
-                              message.subject || message.fromAddress,
-                            )
-                          }
-                        >
-                          <Icon icon={trash} className="size-4" />
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
+            {authError ? <SyncBanner message={authError} /> : null}
+            <MailList
+              mailbox={mailbox}
+              address={selected?.address ?? null}
+              messages={visibleMessages}
+              loading={messagesLoading && messages.length === 0}
+              error={messagesError}
+              emptyLabel={
+                labelFilter === "unread"
+                  ? "No unread mail"
+                  : typeof labelFilter === "number"
+                    ? "No messages with this label"
+                    : MAILBOX_EMPTY[mailbox]
+              }
+              labelsById={labelsById}
+              onOpen={showMessage}
+            />
           </>
         ) : (
-          <div className="flex h-full flex-1 items-center justify-center p-8">
-            <div className="max-w-sm space-y-3 text-center">
-              <Icon icon={mail} className="mx-auto size-10 text-primary" />
-              <h1 className="text-xl font-semibold tracking-tight">
-                No accounts yet
-              </h1>
-              <p className="text-sm text-muted-foreground">
-                Add an account to mint an address like{" "}
-                <span className="font-medium text-foreground">
-                  jazz-hornet-42@example.com
-                </span>{" "}
-                and start your mail list.
-              </p>
-              <Button onClick={() => void handleAdd()} disabled={adding}>
-                <Icon icon={plus} />
-                {adding ? "Minting..." : "Add account"}
-              </Button>
-              {error ? (
-                <p role="alert" className="text-sm text-destructive">
-                  {error}
-                </p>
-              ) : null}
-            </div>
-          </div>
+          <MobileInbox
+            mailbox={mailbox}
+            selected={selected}
+            unreadCount={unreadCount}
+            messages={visibleMessages}
+            loading={messagesLoading && messages.length === 0}
+            error={messagesError}
+            authError={authError}
+            sentFrom={sentFrom}
+            labelsById={labelsById}
+            emptyLabel={
+              labelFilter === "unread"
+                ? "No unread mail"
+                : typeof labelFilter === "number"
+                  ? "No messages with this label"
+                  : MAILBOX_EMPTY[mailbox]
+            }
+            onOpen={showMessage}
+            onCompose={() => openCompose()}
+            onOpenAccounts={() => setSheetOpen(true)}
+            onOpenSearch={() => setView("search")}
+          />
         )}
+
+        {showTabs ? (
+          <nav
+            aria-label="Sections"
+            className="flex h-20 shrink-0 items-stretch justify-around border-t border-nm-line bg-nm-panel pb-4"
+          >
+            <TabButton
+              label="Inbox"
+              icon={inbox}
+              active={view === "list"}
+              onClick={() => {
+                setMailbox("inbox");
+                setView("list");
+              }}
+            />
+            <TabButton
+              label="Search"
+              icon={searchIcon}
+              active={view === "search"}
+              onClick={() => setView("search")}
+            />
+            <TabButton
+              label="Settings"
+              icon={settingsIcon}
+              active={view === "settings"}
+              onClick={() => setView("settings")}
+            />
+          </nav>
+        ) : null}
       </section>
+
+      {!isDesktop ? (
+        <AccountsSheet
+          open={sheetOpen}
+          accounts={accounts}
+          selectedId={selectedId}
+          onSelect={switchAccount}
+          onAdd={() => void handleAdd()}
+          onManage={() => {
+            setSheetOpen(false);
+            setView("settings");
+          }}
+          onClose={() => setSheetOpen(false)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={pendingDelete !== null}
@@ -726,10 +798,8 @@ export function MailView({
           pendingDelete ? (
             <>
               This permanently deletes{" "}
-              <span className="font-medium text-foreground">
-                {pendingDelete.address}
-              </span>{" "}
-              and its messages. This cannot be undone.
+              <span className="font-medium text-nm-ink-strong">{pendingDelete.address}</span> and
+              its messages. This cannot be undone.
             </>
           ) : null
         }
@@ -751,7 +821,7 @@ export function MailView({
           pendingDeleteMessage ? (
             <>
               This permanently deletes{" "}
-              <span className="font-medium text-foreground">
+              <span className="font-medium text-nm-ink-strong">
                 {pendingDeleteMessage.label}
               </span>
               . This cannot be undone.
@@ -768,17 +838,379 @@ export function MailView({
           setDeleteMessageError(null);
         }}
       />
+    </div>
+  );
+}
+
+/** The horizontal sync-paused banner. */
+function SyncBanner({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 border-b border-nm-line bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+    >
+      <Icon icon={shieldWarning} className="mt-0.5 size-4 shrink-0" />
+      <div>
+        <p className="font-medium">Mail sync is paused</p>
+        <p>{message}</p>
+      </div>
+    </div>
+  );
+}
+
+/** The empty state shown before the first account is minted. */
+function NoAccounts({
+  adding,
+  error,
+  onAdd,
+}: {
+  adding: boolean;
+  error: string | null;
+  onAdd: () => void;
+}) {
+  return (
+    <div className="flex h-full items-center justify-center p-8">
+      <div className="max-w-sm space-y-3 text-center">
+        <Icon icon={mail} className="mx-auto size-8 text-nm-ink-3" />
+        <h1 className="text-[19px] font-semibold text-nm-ink-strong">No accounts yet</h1>
+        <p className="text-[13.5px] text-nm-ink-2">
+          Add an account to mint an address like{" "}
+          <span className="font-medium text-nm-ink">jazz-hornet-42@example.com</span> and start
+          your mail list.
+        </p>
+        <button
+          type="button"
+          onClick={onAdd}
+          disabled={adding}
+          className="inline-flex h-9 items-center gap-2 rounded-md bg-nm-btn px-4 text-[13px] font-medium text-nm-btn-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          <Icon icon={plus} className="size-4" />
+          {adding ? "Minting..." : "Add account"}
+        </button>
+        {error ? (
+          <p role="alert" className="text-[12.5px] text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+interface ListProps {
+  mailbox: Mailbox;
+  address: string | null;
+  messages: MessageSummary[];
+  loading: boolean;
+  error: string | null;
+  emptyLabel: string;
+  labelsById: Map<number, Label>;
+  onOpen: (id: number) => void;
+}
+
+/** The desktop list: grid rows grouped under day headers. */
+function MailList({
+  address,
+  messages,
+  loading,
+  error,
+  emptyLabel,
+  labelsById,
+  onOpen,
+}: ListProps) {
+  if (loading) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-[13.5px] text-nm-ink-2">
+        Loading mail...
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-center">
+        <p role="alert" className="text-[13.5px] text-destructive">
+          {error}
+        </p>
+      </div>
+    );
+  }
+  if (messages.length === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-center">
+        <div className="max-w-sm space-y-2">
+          <Icon icon={mail} className="mx-auto size-8 text-nm-ink-3" />
+          <p className="text-[13.5px] font-medium text-nm-ink-strong">{emptyLabel}</p>
+          <p className="text-[13px] text-nm-ink-2">
+            {address
+              ? `Messages sent to ${address} appear here as they arrive.`
+              : "Messages for this account appear here as they arrive."}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const groups = groupByDay(messages);
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6">
+      {groups.map((group) => (
+        <section key={group.key}>
+          <h2 className="px-2 pt-4 pb-1 text-[11px] font-semibold tracking-[0.04em] text-nm-ink-3 uppercase">
+            {group.label}
+          </h2>
+          <ul>
+            {group.items.map((message) => {
+              const firstLabel = (message.labelIds ?? [])
+                .map((id) => labelsById.get(id))
+                .find((label): label is Label => Boolean(label));
+              return (
+                <li key={message.id}>
+                  <button
+                    type="button"
+                    onClick={() => onOpen(message.id)}
+                    className="grid h-11 w-full grid-cols-[16px_200px_1fr_96px_72px] items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-nm-hover"
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "size-[7px] rounded-full",
+                        message.isRead ? "bg-transparent" : "bg-nm-accent",
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        "truncate text-[13.5px]",
+                        message.isRead ? "text-nm-ink" : "font-medium text-nm-ink-strong",
+                      )}
+                    >
+                      {senderName(message.fromAddress)}
+                    </span>
+                    <span
+                      className={cn(
+                        "flex min-w-0 items-center gap-1.5 truncate text-[13.5px]",
+                        message.isRead ? "text-nm-ink-2" : "text-nm-ink",
+                      )}
+                    >
+                      <span className="truncate">{message.subject || "(no subject)"}</span>
+                      {firstLabel ? (
+                        <span
+                          className={cn(
+                            "shrink-0 rounded-[4px] px-1.5 py-[1px] text-[10.5px] leading-[15px] font-semibold",
+                            LABEL_CHIP[firstLabel.color],
+                          )}
+                        >
+                          {firstLabel.name}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="truncate text-right text-[12px] text-nm-ink-3">
+                      {formatListTime(message.receivedAt)}
+                    </span>
+                    {message.isRead ? null : <span className="sr-only">Unread</span>}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+interface MobileListProps {
+  mailbox: Mailbox;
+  selected: Account | null;
+  unreadCount: number;
+  messages: MessageSummary[];
+  loading: boolean;
+  error: string | null;
+  authError: string | null;
+  sentFrom: string | null;
+  emptyLabel: string;
+  labelsById: Map<number, Label>;
+  onOpen: (id: number) => void;
+  onCompose: () => void;
+  onOpenAccounts: () => void;
+  onOpenSearch: () => void;
+}
+
+/** The mobile inbox: large title, account pill, search field, rows. */
+function MobileInbox({
+  mailbox,
+  selected,
+  messages,
+  loading,
+  error,
+  authError,
+  sentFrom,
+  emptyLabel,
+  labelsById,
+  onOpen,
+  onCompose,
+  onOpenAccounts,
+  onOpenSearch,
+}: MobileListProps) {
+  const groups = groupByDay(messages);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between px-4 pt-3 pb-2">
+        <h1 className="text-[26px] font-semibold tracking-[-0.025em] text-nm-ink-strong">
+          {MAILBOX_TITLE[mailbox]}
+        </h1>
+        <button
+          type="button"
+          aria-label="Compose"
+          title="Compose"
+          onClick={onCompose}
+          className="flex size-9 items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink"
+        >
+          <Icon icon={pencil} className="size-5" />
+        </button>
+      </div>
 
       {selected ? (
-        <ComposeDialog
-          open={composeOpen}
-          accounts={accounts}
-          defaultAccountId={selected.id}
-          onSent={handleSent}
-          onSessionExpired={onSessionExpired}
-          onClose={() => setComposeOpen(false)}
-        />
+        <div className="shrink-0 px-4 pb-2">
+          <button
+            type="button"
+            onClick={onOpenAccounts}
+            className="flex h-7 items-center gap-2 rounded-full border border-nm-line-2 px-2 text-[12.5px] font-medium text-nm-ink-strong"
+          >
+            <MailAvatar seed={selected.name} className="size-5 text-[8px]" />
+            <span className="max-w-[10rem] truncate">{selected.name}</span>
+            <Icon icon={chevronDown} className="size-3.5 text-nm-ink-3" />
+          </button>
+        </div>
       ) : null}
+
+      <div className="shrink-0 px-4 pb-2">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          className="flex h-10 w-full items-center gap-2 rounded-[10px] bg-nm-bg px-3 text-[14px] text-nm-ink-3"
+        >
+          <Icon icon={searchIcon} className="size-4" />
+          Search mail
+        </button>
+      </div>
+
+      {sentFrom ? (
+        <p role="status" className="px-4 py-1.5 text-[12.5px] text-nm-ink-2">
+          Message sent from {sentFrom}.
+        </p>
+      ) : null}
+      {authError ? <SyncBanner message={authError} /> : null}
+
+      <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+        {loading ? (
+          <p className="p-8 text-center text-[13.5px] text-nm-ink-2">Loading mail...</p>
+        ) : error ? (
+          <p role="alert" className="p-8 text-center text-[13.5px] text-destructive">
+            {error}
+          </p>
+        ) : messages.length === 0 ? (
+          <div className="flex h-full items-center justify-center p-8 text-center">
+            <div className="space-y-1.5">
+              <p className="text-[13.5px] font-medium text-nm-ink-strong">{emptyLabel}</p>
+              {selected ? (
+                <p className="text-[13px] text-nm-ink-2">
+                  Messages sent to {selected.address} appear here.
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          groups.map((group) => (
+            <section key={group.key}>
+              <h2 className="px-4 pt-3 pb-1 text-[11.5px] font-semibold text-nm-ink-3">
+                {group.label}
+              </h2>
+              <ul>
+                {group.items.map((message) => {
+                  const firstLabel = (message.labelIds ?? [])
+                    .map((id) => labelsById.get(id))
+                    .find((label): label is Label => Boolean(label));
+                  return (
+                    <li key={message.id}>
+                      <button
+                        type="button"
+                        onClick={() => onOpen(message.id)}
+                        className="flex w-full items-start gap-2.5 px-4 py-2 text-left transition-colors active:bg-nm-hover"
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "mt-1.5 size-[7px] shrink-0 rounded-full",
+                            message.isRead ? "bg-transparent" : "bg-nm-accent",
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={cn(
+                                "truncate text-[14.5px] text-nm-ink",
+                                !message.isRead && "font-semibold text-nm-ink-strong",
+                              )}
+                            >
+                              {senderName(message.fromAddress)}
+                            </span>
+                            <span className="shrink-0 text-[12px] text-nm-ink-3">
+                              {formatListTime(message.receivedAt)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13.5px] text-nm-ink-2">
+                              {message.subject || "(no subject)"}
+                            </span>
+                            {firstLabel ? (
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded-[4px] px-1.5 py-[1px] text-[10.5px] leading-[15px] font-semibold",
+                                  LABEL_CHIP[firstLabel.color],
+                                )}
+                              >
+                                {firstLabel.name}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))
+        )}
+      </div>
     </div>
+  );
+}
+
+/** One bottom-tab target. */
+function TabButton({
+  label,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  icon: typeof inbox;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-current={active ? "page" : undefined}
+      onClick={onClick}
+      className={cn(
+        "flex flex-1 flex-col items-center justify-center gap-1 pt-2 text-[10.5px] transition-colors",
+        active ? "text-nm-ink-strong" : "text-nm-ink-3",
+      )}
+    >
+      <Icon icon={icon} className="size-[23px]" />
+      {label}
+    </button>
   );
 }

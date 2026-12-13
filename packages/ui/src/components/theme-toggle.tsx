@@ -1,18 +1,19 @@
 import { Icon } from "@iconify/react";
 import { useTheme, type Theme } from "@nullinbox/client";
 
-import { Button } from "./ui/button";
 import { monitor, moon, sun } from "../lib/icons";
+import { cn } from "../lib/utils";
 
 const OPTIONS: { value: Theme; label: string; icon: typeof monitor }[] = [
-  { value: "system", label: "Follow system theme", icon: monitor },
   { value: "light", label: "Light theme", icon: sun },
   { value: "dark", label: "Dark theme", icon: moon },
+  { value: "system", label: "Follow system theme", icon: monitor },
 ];
 
 /**
- * Compact three-option appearance control for the header. See docs/DESIGN.md
- * decision 14.
+ * Three icon-only appearance buttons at the Notion scale. The active choice
+ * carries the selection ground. See docs/DESIGN.md decision 14 and context.md
+ * section 5.
  */
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
@@ -21,17 +22,14 @@ export function ThemeToggle() {
     <div
       role="group"
       aria-label="Appearance"
-      className="flex items-center rounded-md border bg-background p-0.5"
+      className="flex items-center gap-0.5"
     >
       {OPTIONS.map((option) => {
         const selected = theme === option.value;
         return (
-          <Button
+          <button
             key={option.value}
             type="button"
-            variant={selected ? "secondary" : "ghost"}
-            size="icon"
-            className="size-7"
             aria-label={option.label}
             aria-pressed={selected}
             title={option.label}
@@ -40,9 +38,13 @@ export function ThemeToggle() {
                 // The provider restores the previous theme on failure.
               });
             }}
+            className={cn(
+              "flex size-[26px] items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink",
+              selected && "bg-nm-select text-nm-ink-strong",
+            )}
           >
-            <Icon icon={option.icon} className="size-4" />
-          </Button>
+            <Icon icon={option.icon} className="size-[15px]" />
+          </button>
         );
       })}
     </div>

@@ -9,7 +9,7 @@ beforeAll(() => {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: (query: string) => ({
-      matches: false,
+      matches: true,
       media: query,
       onchange: null,
       addEventListener: () => {},
@@ -93,7 +93,7 @@ describe("web app shell", () => {
       </MailClientProvider>,
     );
 
-    expect(await screen.findByText("Log in to nullinbox")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Log in" })).toBeTruthy();
 
     await user.type(screen.getByLabelText("Username"), "alice");
     await user.type(screen.getByLabelText("Password"), "hunter2");
@@ -105,9 +105,11 @@ describe("web app shell", () => {
     const addButtons = screen.getAllByRole("button", { name: /Add account/i });
     await user.click(addButtons[addButtons.length - 1]);
 
-    // The name and address appear in both the sidebar and the account header.
+    // The name appears in the sidebar; the address in the empty list state.
     expect((await screen.findAllByText("Jazz Hornet 42")).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("jazz-hornet-42@nullinbox.fun").length).toBeGreaterThan(0);
-    expect(screen.getByText("Your mail list is empty")).toBeTruthy();
+    expect(
+      (await screen.findAllByText("jazz-hornet-42@nullinbox.fun", { exact: false })).length,
+    ).toBeGreaterThan(0);
+    expect(await screen.findByText("Your mail list is empty")).toBeTruthy();
   });
 });

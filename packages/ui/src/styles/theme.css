@@ -1,57 +1,129 @@
 /* The shared Tailwind theme tokens. Each app imports this file after
    `@import "tailwindcss"`. Both the desktop and web apps render the same
-   components, so the tokens live here once. */
+   components, so the tokens live here once.
+
+   The palette is the Notion variant: light-first, neutral grey, token-only
+   theming. See context.md section 4 for the source table. `--nm-*` is the
+   single source of truth; the shadcn `--background`/`--foreground` tokens alias
+   into it so the primitives inherit the same colours. */
 
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  /* Surfaces and ink, light values. */
+  --nm-bg: #f6f6f7;
+  --nm-panel: #ffffff;
+  --nm-side: #f6f6f7;
+  --nm-ink: #2f3033;
+  --nm-ink-strong: #161617;
+  --nm-ink-2: #787774;
+  --nm-ink-3: #a6a5a1;
+  --nm-line: #e9e9eb;
+  --nm-line-2: #dcdce0;
+  --nm-hover: #efeff1;
+  --nm-select: #ebebee;
+  --nm-field: #f6f6f7;
+  --nm-accent: #2383e2;
+  --nm-btn: #161617;
+  --nm-btn-ink: #ffffff;
+  --nm-scrim: rgba(15, 15, 15, 0.35);
+  --nm-shadow: 0 12px 32px rgba(15, 15, 15, 0.18);
+
+  /* Tag pairs, light. */
+  --nm-tag-red-bg: #ffe2dd;
+  --nm-tag-red-ink: #5d1715;
+  --nm-tag-purple-bg: #e8deee;
+  --nm-tag-purple-ink: #412454;
+  --nm-tag-blue-bg: #d3e5ef;
+  --nm-tag-blue-ink: #183347;
+  --nm-tag-green-bg: #dbeddb;
+  --nm-tag-green-ink: #1c3829;
+  --nm-tag-yellow-bg: #fdecc8;
+  --nm-tag-yellow-ink: #402c1b;
+  --nm-tag-pink-bg: #f5e0e9;
+  --nm-tag-pink-ink: #4c2337;
+  --nm-tag-grey-bg: #e3e2e0;
+  --nm-tag-grey-ink: #32302c;
+
+  /* Solid dots, one per label colour. */
+  --nm-dot-purple: #9065b0;
+  --nm-dot-blue: #4c8fd1;
+  --nm-dot-green: #4f9a6a;
+  --nm-dot-yellow: #d9a441;
+  --nm-dot-pink: #d2709a;
+  --nm-dot-grey: #9a9891;
+
+  /* Shared scales. */
+  --radius: 0.375rem; /* 6px rows and buttons */
+
+  /* shadcn tokens alias into the Notion palette. */
+  --background: var(--nm-bg);
+  --foreground: var(--nm-ink);
+  --card: var(--nm-panel);
+  --card-foreground: var(--nm-ink-strong);
+  --popover: var(--nm-panel);
+  --popover-foreground: var(--nm-ink-strong);
+  --primary: var(--nm-btn);
+  --primary-foreground: var(--nm-btn-ink);
+  --secondary: var(--nm-hover);
+  --secondary-foreground: var(--nm-ink-strong);
+  --muted: var(--nm-field);
+  --muted-foreground: var(--nm-ink-2);
+  --accent: var(--nm-hover);
+  --accent-foreground: var(--nm-ink-strong);
+  --destructive: #d44c47;
+  --border: var(--nm-line);
+  --input: var(--nm-line-2);
+  --ring: var(--nm-accent);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --nm-bg: #191919;
+  --nm-panel: #202020;
+  --nm-side: #1b1b1b;
+  --nm-ink: #d4d4d4;
+  --nm-ink-strong: #ffffff;
+  --nm-ink-2: #9b9b9b;
+  --nm-ink-3: #6f6f6f;
+  --nm-line: #2e2e2e;
+  --nm-line-2: #3a3a3a;
+  --nm-hover: #2a2a2a;
+  --nm-select: #2f2f2f;
+  --nm-field: #252525;
+  --nm-accent: #529cca;
+  --nm-btn: #ededed;
+  --nm-btn-ink: #191918;
+  --nm-scrim: rgba(0, 0, 0, 0.55);
+  --nm-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+
+  --nm-tag-red-bg: #4b2321;
+  --nm-tag-red-ink: #ffa39a;
+  --nm-tag-purple-bg: #3a2d52;
+  --nm-tag-purple-ink: #c9b0ec;
+  --nm-tag-blue-bg: #1f3a4d;
+  --nm-tag-blue-ink: #9fc7e8;
+  --nm-tag-green-bg: #21392a;
+  --nm-tag-green-ink: #a6e0b5;
+  --nm-tag-yellow-bg: #453a1c;
+  --nm-tag-yellow-ink: #ebd79a;
+  --nm-tag-pink-bg: #46263a;
+  --nm-tag-pink-ink: #f0b6d2;
+  --nm-tag-grey-bg: #2e2e2c;
+  --nm-tag-grey-ink: #c7c7c3;
+
+  --destructive: #e07d78;
 }
 
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 8px);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    sans-serif;
+  --font-serif: "Newsreader", ui-serif, Georgia, serif;
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -70,11 +142,33 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+
+  --color-nm-bg: var(--nm-bg);
+  --color-nm-panel: var(--nm-panel);
+  --color-nm-side: var(--nm-side);
+  --color-nm-ink: var(--nm-ink);
+  --color-nm-ink-strong: var(--nm-ink-strong);
+  --color-nm-ink-2: var(--nm-ink-2);
+  --color-nm-ink-3: var(--nm-ink-3);
+  --color-nm-line: var(--nm-line);
+  --color-nm-line-2: var(--nm-line-2);
+  --color-nm-hover: var(--nm-hover);
+  --color-nm-select: var(--nm-select);
+  --color-nm-field: var(--nm-field);
+  --color-nm-accent: var(--nm-accent);
+  --color-nm-btn: var(--nm-btn);
+  --color-nm-btn-ink: var(--nm-btn-ink);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
   }
   html,
   body,
@@ -82,8 +176,9 @@
     height: 100%;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans;
     margin: 0;
+    font-size: 14px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }

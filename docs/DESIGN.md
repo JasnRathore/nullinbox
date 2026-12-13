@@ -188,6 +188,12 @@ The web app's accounts, messages, attachments, read state, labels, label assignm
 
 Why: browser-local mail disappeared with site data and left ownership unenforced. Server-side per-user storage lets accounts and labels survive a browser change and makes the mailbox boundary a SQL condition. Native devices keep local storage in this pass; label methods are optional on `MailClient`, so the native adapter still compiles.
 
+### 30. UI direction: the Notion variant, built from the design canvas
+
+The shared UI renders the Notion variant recorded in `context.md`: light-first neutral grey, token-only theming under `--nm-*`, a 252px sidebar and one content column on desktop, and a first-class mobile layout (large title, account pill, bottom tabs, sheets) chosen with a `(min-width: 768px)` media hook. The shell carries no app name, wordmark, or window chrome; admin and log out live in the sidebar overflow menu and in mobile Settings. Labels stay manual. Search is real: it loads every account's list, filters by the submitted query, and highlights matches.
+
+Why: the person chose this direction and it was designed in full (15 frames, 63 interactions). Keeping the mapping in `context.md` means the UI can be built without reopening the canvas, and the decision is recorded where the other platform choices live.
+
 ## User flows
 
 This section walks the core flows and names the user need each feature serves.

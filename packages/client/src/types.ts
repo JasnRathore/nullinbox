@@ -15,6 +15,11 @@ export interface AuthStatus {
   domain: string | null;
   /** Whether the signed-in user is an admin; gates admin mode. */
   isAdmin: boolean;
+  /**
+   * The signed-in user's username, shown in the sidebar. Absent while logged
+   * out, and on runtimes that do not report it.
+   */
+  username?: string;
 }
 
 export type Theme = "system" | "light" | "dark";

@@ -50,6 +50,7 @@ describe("web session bridge", () => {
       authenticated: true,
       domain: "nullinbox.fun",
       isAdmin: true,
+      username: "alice",
     });
     expect(body.token).toBeUndefined();
 
@@ -82,6 +83,7 @@ describe("web session bridge", () => {
       authenticated: true,
       domain: "nullinbox.fun",
       isAdmin: true,
+      username: "alice",
     });
   });
 

@@ -10,34 +10,25 @@ export const LABEL_COLORS: readonly LabelColor[] = [
   "grey",
 ];
 
-/** A filled chip for a label. */
+/** A tinted tag chip for a label, at the Notion tag scale. */
 export const LABEL_CHIP: Record<LabelColor, string> = {
-  purple:
-    "bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300",
-  blue: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300",
-  green: "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300",
-  yellow:
-    "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300",
-  pink: "bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-300",
-  grey: "bg-muted text-muted-foreground",
+  purple: "bg-[var(--nm-tag-purple-bg)] text-[var(--nm-tag-purple-ink)]",
+  blue: "bg-[var(--nm-tag-blue-bg)] text-[var(--nm-tag-blue-ink)]",
+  green: "bg-[var(--nm-tag-green-bg)] text-[var(--nm-tag-green-ink)]",
+  yellow: "bg-[var(--nm-tag-yellow-bg)] text-[var(--nm-tag-yellow-ink)]",
+  pink: "bg-[var(--nm-tag-pink-bg)] text-[var(--nm-tag-pink-ink)]",
+  grey: "bg-[var(--nm-tag-grey-bg)] text-[var(--nm-tag-grey-ink)]",
 };
 
 /** A small solid dot for a label. */
 export const LABEL_DOT: Record<LabelColor, string> = {
-  purple: "bg-purple-500",
-  blue: "bg-blue-500",
-  green: "bg-green-500",
-  yellow: "bg-amber-500",
-  pink: "bg-pink-500",
-  grey: "bg-zinc-400",
+  purple: "bg-[var(--nm-dot-purple)]",
+  blue: "bg-[var(--nm-dot-blue)]",
+  green: "bg-[var(--nm-dot-green)]",
+  yellow: "bg-[var(--nm-dot-yellow)]",
+  pink: "bg-[var(--nm-dot-pink)]",
+  grey: "bg-[var(--nm-dot-grey)]",
 };
 
 /** A swatch used by the colour picker. */
-export const LABEL_SWATCH: Record<LabelColor, string> = {
-  purple: "bg-purple-500",
-  blue: "bg-blue-500",
-  green: "bg-green-500",
-  yellow: "bg-amber-500",
-  pink: "bg-pink-500",
-  grey: "bg-zinc-400",
-};
+export const LABEL_SWATCH: Record<LabelColor, string> = LABEL_DOT;

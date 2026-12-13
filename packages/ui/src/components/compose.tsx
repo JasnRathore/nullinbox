@@ -1,29 +1,24 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "@iconify/react";
-import {
-  useMailClient,
-  type Account,
-  type CmdError,
-  type SendReceipt,
-} from "@nullinbox/client";
+import { useMailClient, type Account, type CmdError, type SendReceipt } from "@nullinbox/client";
 
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Label } from "./ui/label";
-import { Textarea } from "./ui/textarea";
-import { close, paperPlane } from "../lib/icons";
+import { chevronDown, close, paperPlane } from "../lib/icons";
+import { cn } from "../lib/utils";
 
-interface ComposeDialogProps {
-  open: boolean;
+interface ComposeViewProps {
   /** The accounts the user can send from. */
   accounts: Account[];
   /** The account selected in the sidebar when compose opens. */
   defaultAccountId: number;
+  /** A recipient pre-filled for a reply. */
+  initialTo?: string;
+  /** A subject pre-filled for a reply. */
+  initialSubject?: string;
   /** Called after a successful send, with the provider receipt. */
   onSent: (receipt: SendReceipt) => void;
   /**
    * Called when a send is rejected with `unauthorized` (an expired session), so
-   * the shell can return to the documented login state.
+   * the shell can return to the login state.
    */
   onSessionExpired: () => void;
   onClose: () => void;
@@ -39,12 +34,11 @@ interface ComposeDraft {
 
 /**
  * A draft parked across the authentication switch. A send that returns
- * `unauthorized` means the session expired: the shell swaps this dialog for the
+ * `unauthorized` means the session expired: the shell swaps compose for the
  * login screen, which unmounts the component and would otherwise drop what the
- * user typed. The draft is parked here, in module scope, so it outlives the
- * component tree the auth switch replaces; the next time compose opens it is
- * restored and the user can re-authenticate and retry. Nothing is cleared on
- * the 401 path.
+ * user typed. The draft is parked in module scope so it outlives the auth
+ * switch; the next time compose opens it is restored and the user can
+ * re-authenticate and retry. Nothing is cleared on the 401 path.
  */
 let parkedDraft: ComposeDraft | null = null;
 
@@ -71,61 +65,89 @@ export function bodyToHtml(body: string): string {
     .join("");
 }
 
+function splitRecipients(value: string): string[] {
+  return value
+    .split(/[,\s;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 /**
- * The compose dialog. Opened from the mail surface, it picks the sending
- * account and sends To, Subject, and a plain-text body as the selected
- * account's address. Sent mail is not stored. On an expired session the shell
- * returns to login and the draft is restored on the next open, so nothing typed
- * is lost. See docs/DESIGN.md decisions 8 and 16.
+ * The compose pane. Two panes on desktop (sidebar plus composer), full screen on
+ * mobile. It sends To, Subject, and a plain-text body as the selected account's
+ * address. Sent mail is not stored. On an expired session the shell returns to
+ * login and the draft is restored on the next open. See context.md section 5
+ * and docs/DESIGN.md decisions 8 and 16.
  */
-export function ComposeDialog({
-  open,
+export function ComposeView({
   accounts,
   defaultAccountId,
+  initialTo,
+  initialSubject,
   onSent,
   onSessionExpired,
   onClose,
-}: ComposeDialogProps) {
+}: ComposeViewProps) {
   const client = useMailClient();
   const [accountId, setAccountId] = useState(defaultAccountId);
-  const [to, setTo] = useState("");
+  const [recipients, setRecipients] = useState<string[]>([]);
+  const [toField, setToField] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
 
-  // Each open starts a fresh message, unless a draft was parked when the
-  // session expired; that draft is restored so the user can retry.
+  // A parked draft wins; otherwise seed from the reply target or start empty.
   useEffect(() => {
-    if (!open) return;
     const draft = parkedDraft;
     parkedDraft = null;
-    setAccountId(draft?.accountId ?? defaultAccountId);
-    setTo(draft?.to ?? "");
-    setSubject(draft?.subject ?? "");
-    setBody(draft?.body ?? "");
-    setError(null);
-  }, [open, defaultAccountId]);
+    if (draft) {
+      setAccountId(draft.accountId);
+      setRecipients(splitRecipients(draft.to));
+      setSubject(draft.subject);
+      setBody(draft.body);
+      return;
+    }
+    setAccountId(defaultAccountId);
+    setRecipients(initialTo ? splitRecipients(initialTo) : []);
+    setSubject(initialSubject ?? "");
+    setBody("");
+    // The seed values are fixed for the lifetime of one compose pane.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !sending) onClose();
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [open, sending, onClose]);
+  const sender = accounts.find((account) => account.id === accountId) ?? null;
 
-  if (!open) return null;
+  function commitToField() {
+    const parts = splitRecipients(toField);
+    if (parts.length === 0) return;
+    setRecipients((current) => Array.from(new Set([...current, ...parts])));
+    setToField("");
+  }
+
+  function handleToKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter" || event.key === "," || event.key === ";") {
+      event.preventDefault();
+      commitToField();
+    } else if (event.key === "Backspace" && toField.length === 0) {
+      setRecipients((current) => current.slice(0, -1));
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    const finalRecipients = [...recipients, ...splitRecipients(toField)];
+    if (finalRecipients.length === 0) {
+      setError("Add at least one recipient.");
+      return;
+    }
     setError(null);
     setSending(true);
     try {
       const receipt = await client.sendEmail(
         accountId,
-        to,
+        finalRecipients.join(", "),
         subject,
         bodyToHtml(body),
         body,
@@ -134,10 +156,13 @@ export function ComposeDialog({
     } catch (err) {
       const cmdError = err as CmdError;
       if (cmdError?.code === "unauthorized") {
-        // The session expired. Park the draft so re-authenticating does not
-        // lose it, then return the shell to the login state. The user reopens
-        // compose after logging in and the draft is already there to retry.
-        parkedDraft = { accountId, to, subject, body };
+        // Park the draft so re-authenticating does not lose it.
+        parkedDraft = {
+          accountId,
+          to: finalRecipients.join(", "),
+          subject,
+          body,
+        };
         onSessionExpired();
         return;
       }
@@ -147,119 +172,156 @@ export function ComposeDialog({
     }
   }
 
+  function handleFormKey(event: KeyboardEvent<HTMLFormElement>) {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      event.currentTarget.requestSubmit();
+    }
+  }
+
+  const fieldRow =
+    "flex items-center gap-3 border-b border-nm-line px-5 py-2 md:px-10";
+  const fieldLabel = "w-12 shrink-0 text-[12.5px] text-nm-ink-2";
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !sending) onClose();
-      }}
+    <form
+      onSubmit={handleSubmit}
+      onKeyDown={handleFormKey}
+      className="flex min-h-0 flex-1 flex-col bg-nm-panel"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="compose-dialog-title"
-        className="flex max-h-full w-full max-w-lg flex-col rounded-xl border bg-background p-6 shadow-lg"
-      >
-        <div className="flex items-center justify-between">
-          <h2
-            id="compose-dialog-title"
-            className="flex items-center gap-2 text-lg font-semibold"
-          >
-            <Icon icon={paperPlane} className="size-5 text-primary" />
-            New message
-          </h2>
-          <Button
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-nm-line px-3">
+        <div className="flex items-center gap-0.5">
+          <button
             type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8"
+            aria-label="Minimise"
+            title="Minimise"
+            disabled
+            className="hidden size-8 items-center justify-center rounded-md text-nm-ink-2 opacity-40 md:flex"
+          >
+            <span className="block h-[1.5px] w-3.5 rounded bg-current" />
+          </button>
+          <button
+            type="button"
             aria-label="Close compose"
             title="Close"
             onClick={onClose}
             disabled={sending}
+            className="flex size-8 items-center justify-center rounded-md text-nm-ink-2 transition-colors hover:bg-nm-hover hover:text-nm-ink disabled:opacity-50"
           >
-            <Icon icon={close} className="size-4" />
-          </Button>
+            <Icon icon={close} className="size-[17px]" />
+          </button>
         </div>
+        <span className="text-[13.5px] font-semibold text-nm-ink-strong md:hidden">
+          New message
+        </span>
+        <button
+          type="submit"
+          disabled={sending}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-nm-btn px-3 text-[13px] font-medium text-nm-btn-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          <Icon icon={paperPlane} className="size-4" />
+          {sending ? "Sending..." : "Send"}
+        </button>
+      </header>
 
-        <form onSubmit={handleSubmit} className="mt-4 flex min-h-0 flex-col gap-3">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="compose-from">From</Label>
-            <select
-              id="compose-from"
-              className="border-input dark:bg-input/30 h-9 w-full rounded-md border bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-              value={accountId}
-              onChange={(event) => setAccountId(Number(event.target.value))}
-              disabled={sending}
-            >
-              {accounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.name} ({account.address})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="compose-to">To</Label>
-            <Input
-              id="compose-to"
-              name="compose-to"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="friend@example.com"
-              value={to}
-              onChange={(event) => setTo(event.target.value)}
-              disabled={sending}
-              autoFocus
-            />
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="compose-subject">Subject</Label>
-            <Input
-              id="compose-subject"
-              name="compose-subject"
-              type="text"
-              autoComplete="off"
-              placeholder="Subject"
-              value={subject}
-              onChange={(event) => setSubject(event.target.value)}
-              disabled={sending}
-            />
-          </div>
-
-          <div className="flex min-h-0 flex-col gap-2">
-            <Label htmlFor="compose-body">Message</Label>
-            <Textarea
-              id="compose-body"
-              name="compose-body"
-              placeholder="Write your message"
-              className="min-h-40 resize-y"
-              value={body}
-              onChange={(event) => setBody(event.target.value)}
-              disabled={sending}
-            />
-          </div>
-
-          {error ? (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          ) : null}
-
-          <div className="mt-1 flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose} disabled={sending}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={sending}>
-              <Icon icon={paperPlane} />
-              {sending ? "Sending..." : "Send"}
-            </Button>
-          </div>
-        </form>
+      <div className={cn(fieldRow, "md:py-2.5")}>
+        <span className={fieldLabel}>From</span>
+        <div className="relative min-w-0 flex-1">
+          <select
+            aria-label="From"
+            value={accountId}
+            onChange={(event) => setAccountId(Number(event.target.value))}
+            disabled={sending}
+            className="h-8 w-full appearance-none rounded-md border border-nm-line-2 bg-nm-field pl-2.5 pr-8 text-[13.5px] text-nm-ink outline-none focus-visible:border-nm-accent"
+          >
+            {accounts.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.name} ({account.address})
+              </option>
+            ))}
+          </select>
+          <Icon
+            icon={chevronDown}
+            className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-nm-ink-3"
+          />
+        </div>
       </div>
-    </div>
+
+      <div className={fieldRow}>
+        <span className={fieldLabel}>To</span>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          {recipients.map((recipient) => (
+            <span
+              key={recipient}
+              className="flex items-center gap-1 rounded-[4px] bg-nm-field px-1.5 py-0.5 text-[12.5px] text-nm-ink"
+            >
+              {recipient}
+              <button
+                type="button"
+                aria-label={`Remove ${recipient}`}
+                onClick={() =>
+                  setRecipients((current) => current.filter((item) => item !== recipient))
+                }
+                className="text-nm-ink-3 hover:text-nm-ink"
+              >
+                <Icon icon={close} className="size-3" />
+              </button>
+            </span>
+          ))}
+          <input
+            aria-label="Recipient"
+            value={toField}
+            onChange={(event) => setToField(event.target.value)}
+            onKeyDown={handleToKey}
+            onBlur={commitToField}
+            disabled={sending}
+            placeholder={recipients.length === 0 ? "name@example.com" : ""}
+            autoComplete="off"
+            spellCheck={false}
+            className="h-7 min-w-[8rem] flex-1 bg-transparent text-[13.5px] text-nm-ink outline-none placeholder:text-nm-ink-3"
+          />
+        </div>
+      </div>
+
+      <div className={fieldRow}>
+        <label htmlFor="compose-subject" className={fieldLabel}>
+          Subject
+        </label>
+        <input
+          id="compose-subject"
+          value={subject}
+          onChange={(event) => setSubject(event.target.value)}
+          disabled={sending}
+          placeholder=""
+          autoComplete="off"
+          className="h-7 min-w-0 flex-1 bg-transparent text-[13.5px] font-medium text-nm-ink-strong outline-none placeholder:text-nm-ink-3"
+        />
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col px-5 py-4 md:px-10">
+        <textarea
+          ref={bodyRef}
+          aria-label="Message"
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          disabled={sending}
+          placeholder="Write your message"
+          className="min-h-0 flex-1 resize-none bg-transparent text-[15.5px] leading-[1.72] text-nm-ink outline-none placeholder:text-nm-ink-3"
+        />
+      </div>
+
+      {error ? (
+        <p role="alert" className="px-5 pb-2 text-[12.5px] text-destructive md:px-10">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="flex items-center justify-between border-t border-nm-line px-5 py-2.5 md:px-10">
+        <p className="truncate text-[12px] text-nm-ink-3">
+          {sender ? `Sending as ${sender.address}` : ""}
+        </p>
+        <span className="hidden text-[12px] text-nm-ink-3 md:block">⌘↵ to send</span>
+      </div>
+    </form>
   );
 }
