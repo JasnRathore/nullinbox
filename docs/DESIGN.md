@@ -128,7 +128,7 @@ Why: the team requires user authentication but not account persistence. Keeping 
 
 ### 18. Authentication: manually provisioned users and signed sessions
 
-An administrator creates users directly in Turso. The API exposes no public registration endpoint. A user logs in with a username and password. The API verifies the password hash and returns an expiring signed session token. Turso stores users only, so the session is stateless. Logout deletes the token on the client. The API checks that the user still exists on each request, which allows an administrator to revoke access by deleting the user.
+An administrator creates users directly in Turso. The API exposes no public registration endpoint. A user logs in with a username and password. The API verifies the password hash and returns an expiring signed session token. Turso has no session table, so the session is stateless. Logout deletes the token on the client. The API checks that the user still exists on each request, which allows an administrator to revoke access by deleting the user.
 
 Why: the initial user set is small and trusted. Manual provisioning prevents open signup without adding an administrative UI. Signed sessions authenticate requests without requiring a session table or placing a shared secret in a client binary.
 
@@ -136,7 +136,7 @@ Why: the initial user set is small and trusted. Manual provisioning prevents ope
 
 The API holds the Resend API key and makes every Resend request. Any authenticated user can list received mail for the domain and send from any address on that domain. Clients keep their existing local recipient filter and choose their own local `from` addresses. The API validates that every `from` address belongs to the configured mail domain.
 
-Why: users should need only their username and password. A Resend key in a distributed binary would remain extractable even with a small trusted user group. The server has no account assignments, so it cannot enforce per-user address ownership. Domain-wide access is an explicit trusted-user boundary, not private mailbox isolation.
+Why: users should need only their username and password. A Resend key in a distributed binary would remain extractable even with a small trusted user group. The native client still has no server-side account assignments, so it filters domain-wide mail locally. For web mail, decision 29 adds account ownership and a per-user store.
 
 ### 20. Deployment: Vercel with server-side environment variables
 
@@ -144,15 +144,15 @@ The API runs on Vercel behind its public HTTPS domain. Vercel stores the mail do
 
 Why: this deployment keeps credentials out of desktop and Android packages. HTTPS hides requests from outside network observers. An embedded code could not hide from a device owner or prove that a request came from a genuine binary, so it would add complexity without dependable security.
 
-### 21. Storage boundary: shared users and local mail state
+### 21. Storage boundary: shared users and local mail state (superseded for web by 29)
 
-Turso stores users only. Each device stores accounts, messages, attachments, read state, and deletion tombstones in its local SQLite database. A new device starts with no local accounts and can fetch only messages that remain within Resend's retention period after accounts are created locally.
+Turso stores users and, for the web app, per-user mail. The native client stores accounts, messages, attachments, read state, and deletion tombstones in its local SQLite database. A new native device starts with no local accounts and can fetch only messages that remain within Resend's retention period after accounts are created locally.
 
-Why: the product requires authentication without server-side account or message persistence. This boundary leaves the current local account and message lifecycles intact.
+Why: native mail stays device-local, while the web app needs accounts and labels that survive clearing site data. Decision 29 defines the web store and its ownership boundary.
 
 ## Web platform decisions
 
-Decisions 22 through 28 define the web platform and the shared UI. The full plan, flows, and migration order live in [WEB_PLATFORM.md](./WEB_PLATFORM.md).
+Decisions 22 through 29 define the web platform and the shared UI. The full plan, flows, and migration order live in [WEB_PLATFORM.md](./WEB_PLATFORM.md).
 
 ### 22. Web framework: Next.js with the App Router
 
@@ -166,9 +166,9 @@ The web app and API origin is `https://mail.nullinbox.fun`. The mail domain stay
 
 The UI is one local package. The data contract is another. `@nullinbox/client` owns the domain types, the `MailClient` interface, the React provider, and the theme provider. `@nullinbox/ui` owns the primitives and the app components and reads data only through `useMailClient()`. Why: a UI change lands once, and neither app imports the other's runtime.
 
-### 25. Web storage: browser-local IndexedDB
+### 25. Web storage: browser-local IndexedDB (superseded by 29)
 
-The web app stores accounts, messages, attachments, read state, and tombstones in IndexedDB. It mints locally and filters domain-wide mail against its own accounts. Why: the API stores users only. A server-side mail store would add ownership, sync, read state, and a new privacy boundary. The cost is that clearing site data loses local mail, the same as reinstalling the native app.
+The original web app stored accounts, messages, attachments, read state, and tombstones in IndexedDB and filtered domain-wide mail locally. Decision 29 supersedes it: web mail now lives in Turso, scoped to the signed-in user, and the browser keeps only `domain` and `theme`.
 
 ### 26. Web session: httpOnly cookie bridge
 
@@ -181,6 +181,12 @@ The web app polls every 30 seconds while a session exists and the document is vi
 ### 28. Migration order: expand, migrate callers, contract
 
 Add the workspace and the Next app beside the old code, move the callers to the shared packages and the Next route handlers, then delete the legacy Hono mount, Vercel entry, and direct imports. Why: the shared package change touches every component, and each phase ends in a check.
+
+### 29. Web mail storage: server-side, per-user Turso
+
+The web app's accounts, messages, attachments, read state, labels, label assignments, and delete tombstones live in Turso tables prefixed `mail_`. Every query is scoped through `mail_accounts.user_id`. The API mints web addresses, applies the server-side recipient filter during sync, and accepts `accountId` on send after verifying ownership. The browser keeps only `domain` and `theme` in IndexedDB.
+
+Why: browser-local mail disappeared with site data and left ownership unenforced. Server-side per-user storage lets accounts and labels survive a browser change and makes the mailbox boundary a SQL condition. Native devices keep local storage in this pass; label methods are optional on `MailClient`, so the native adapter still compiles.
 
 ## User flows
 

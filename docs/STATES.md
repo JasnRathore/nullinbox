@@ -52,7 +52,7 @@ stateDiagram-v2
   Ready --> [*]: tab closes or reloads
 ```
 
-The web app is LoggedOut unless the httpOnly `ni_session` cookie is present. On load it calls `GET /api/session`, which reads the cookie and returns the auth status. A successful login sets the cookie through `POST /api/session`. The web app polls only while the document is visible. A hidden tab stops the timer, and the next visible state starts a poll. Closing the tab ends the client. Accounts, messages, and tombstones stay in IndexedDB and survive a reload.
+The web app is LoggedOut unless the httpOnly `ni_session` cookie is present. On load it calls `GET /api/session`, which reads the cookie and returns the auth status. A successful login sets the cookie through `POST /api/session`. The web app polls only while the document is visible. A hidden tab stops the timer, and the next visible state starts a poll. Closing the tab ends the client. Accounts, messages, labels, read state, and tombstones live on the server and survive a reload; the browser keeps only the session cookie, the learned domain, and the theme.
 
 The web app uses the same mail states as the native app. A poll that returns an API 401 clears the web session through `DELETE /api/session` and returns to login.
 
@@ -64,7 +64,7 @@ stateDiagram-v2
   Active --> Deleted: delete with confirmation
 ```
 
-Every account is a brand new email address the app mints, such as `jazz-hornet-42@example.com`. An account is Active from the moment it is minted; there is no separate pending state, and it is backed by one row in the `accounts` table. Sending and receiving require an active session, and the server's mail domain must be verified with its DNS records propagated before mail flows. An account created before the server is ready starts working as soon as it is. The user can delete an account permanently after confirming. Deleting an account also removes its messages.
+Every account is a brand new email address the app mints, such as `jazz-hornet-42@example.com`. An account is Active from the moment it is minted; there is no separate pending state. A native account is backed by one row in the local `accounts` table; a web account is backed by one row in Turso's `mail_accounts` and is owned by the signed-in user. Sending and receiving require an active session, and the server's mail domain must be verified with its DNS records propagated before mail flows. An account created before the server is ready starts working as soon as it is. The user can delete an account permanently after confirming. Deleting an account also removes its messages.
 
 ## Message flow
 

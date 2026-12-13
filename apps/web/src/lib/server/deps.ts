@@ -1,5 +1,6 @@
 import { createUserStore } from "./db";
 import { parseEnv, type EnvSource } from "./env";
+import { createMailStore } from "./mail-db";
 import { createResendClient } from "./resend";
 import { createLoginThrottle } from "./throttle";
 import type { Deps } from "./types";
@@ -19,6 +20,7 @@ export function createDeps(
   return {
     env,
     users: createUserStore(env),
+    mail: createMailStore(env),
     resend: createResendClient(env, fetchImpl),
     throttle: createLoginThrottle(),
   };

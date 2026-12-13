@@ -30,6 +30,16 @@ export interface Account {
   createdAt: string;
 }
 
+/** The labels a message can carry. Colours map to a fixed palette. */
+export type LabelColor = "purple" | "blue" | "green" | "yellow" | "pink" | "grey";
+
+/** A user-owned label. Labels are scoped to one user. */
+export interface Label {
+  id: number;
+  name: string;
+  color: LabelColor;
+}
+
 /** One row of the mail list for an account. */
 export interface MessageSummary {
   id: number;
@@ -39,6 +49,8 @@ export interface MessageSummary {
   receivedAt: string;
   isRead: boolean;
   hasAttachments: boolean;
+  /** The labels attached to this message. Absent on runtimes without labels. */
+  labelIds?: number[];
 }
 
 /** One attachment's metadata. `id` is the provider attachment id. */

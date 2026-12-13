@@ -24,7 +24,7 @@ Resend's free plan allows 100 emails per day and 3,000 per month, and both sent 
 
 ## Authenticated proxy server
 
-Both clients talk to an authenticated API for all mail. The deployable is a Next.js app in `apps/web`, hosted on Vercel at `mail.nullinbox.fun` with a Turso database that stores only users. It serves the web UI and implements the API with Next.js route handlers under `app/api`. It logs users in and proxies every Resend request with its own key. See [docs/SERVER.md](docs/SERVER.md) for its routes, configuration, manual user provisioning, and deployment steps.
+Both clients talk to an authenticated API for all mail. The deployable is a Next.js app in `apps/web`, hosted on Vercel at `mail.nullinbox.fun` with a Turso database that stores users and the web app's mail. It serves the web UI and implements the API with Next.js route handlers under `app/api`. It logs users in, scopes web mail to the signed-in user, and proxies every Resend request with its own key. See [docs/SERVER.md](docs/SERVER.md) for its routes, configuration, manual user provisioning, and deployment steps.
 
 The server has these properties:
 
@@ -32,9 +32,9 @@ The server has these properties:
 - Desktop, Android, and web clients authenticate with a username and password.
 - The API proxies every Resend request. Clients never receive the Resend API key.
 - The mail domain, Resend key, session-signing secret, and Turso credentials exist only in Vercel environment variables.
-- Email accounts remain local to each device or browser. The server does not preserve or restore account assignments, and there is no server-side account recovery.
-- Messages, read state, and deletion tombstones also remain local to each device or browser, and there is no server-side message recovery.
-- Every authenticated user can access domain-wide mail through the API. Local account filtering limits what the app displays, but does not provide isolation between users.
+- Native accounts and messages stay on the device. The server does not preserve or restore them, and native mail has no server-side recovery path.
+- Web accounts, messages, labels, read state, and deletion tombstones live in Turso. Every read and write is scoped to the signed-in user; another user's ids behave as not found.
+- The native client still filters the domain-wide receiving list locally. The web sync filters on the server and stores only messages addressed to one of the caller's accounts.
 - Clients contain no embedded access codes. Expiring signed sessions authenticate every request.
 
 See [the server documentation](docs/SERVER.md), [design decisions](docs/DESIGN.md#authenticated-proxy-decisions), the [service architecture](docs/ARCHITECTURE.md#authenticated-service), and the [user schema](docs/DATA_MODEL.md#user-schema).
@@ -48,7 +48,7 @@ These are out of scope for the current release:
 - Attachments download.
 - Folders.
 - Drafts.
-- Server-side account, message, and read-state sync across devices.
+- Syncing native device mail with the server-side web store.
 - Web background push and notifications while the tab is closed.
 
 ## Tech stack
@@ -57,7 +57,7 @@ These are out of scope for the current release:
 - Rust backend inside the Tauri process.
 - React 19, Vite, and Next.js.
 - Tailwind CSS, shadcn/ui components, and coolicons icons. coolicons are loaded through `@iconify/react`, and the shadcn/ui components live in the shared package `@nullinbox/ui` under `packages/ui/src/components/ui`.
-- SQLite via `rusqlite` on native, IndexedDB on web.
+- SQLite via `rusqlite` on native; Turso for web mail; IndexedDB for the web device settings (`domain`, `theme`).
 - Resend API for sending and receiving, called only by the API.
 
 The clients talk to the API over HTTPS and hold no Resend key. The native app sends an expiring signed bearer token and stores it in the platform session store. The web app sends an httpOnly session cookie. The API owns the Resend key and the mail domain; each client stores the login domain and the theme locally.
@@ -109,7 +109,7 @@ npm scripts from the workspace root `package.json`:
   - `src/lib/native-client.ts`: the `MailClient` adapter over `tauri.ts` and the Tauri event bus.
 - `packages/client/` contains `@nullinbox/client`: the domain types, the `MailClient` interface, its React provider and hook, and the theme provider.
 - `packages/ui/` contains `@nullinbox/ui`: the shadcn/ui primitives, the app components, the icons, and the Tailwind theme CSS. Both the desktop and web apps render these components.
-- `apps/web/` contains `@nullinbox/web`: the Next.js web app. `app/api/` holds one route handler per endpoint. `src/lib/server/` holds the environment, Turso, Resend, password, and token modules. `src/lib/web-client/` holds the IndexedDB store and the web `MailClient`.
+- `apps/web/` contains `@nullinbox/web`: the Next.js web app. `app/api/` holds one route handler per endpoint. `src/lib/server/` holds the environment, user and mail Turso stores, Resend, password, and token modules. `src/lib/web-client/` holds the device-settings store and the web `MailClient`.
 - `src-tauri/src/` contains the Rust backend.
   - `lib.rs`: the Tauri entry point. Restores the stored session, registers commands, and spawns the poll task.
   - `state.rs`: `AppState`, holding the mutex-guarded SQLite connection, config, the HTTP client, the API base, and the session token plus its `SessionStore`.
@@ -130,7 +130,7 @@ npm scripts from the workspace root `package.json`:
 - [docs/WEB_PLATFORM.md](docs/WEB_PLATFORM.md): the web platform plan, the domain split, the shared packages, and the migration order.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system architecture and Tauri command surface.
 - [docs/DESIGN.md](docs/DESIGN.md): product design decisions and the design tree.
-- [docs/DATA_MODEL.md](docs/DATA_MODEL.md): SQLite schema, the web IndexedDB store, and shared TypeScript types.
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md): native SQLite schema, the server-side web mail schema, and shared TypeScript types.
 - [docs/SETUP.md](docs/SETUP.md): one-time setup: server configuration, DNS, then client login.
 - [docs/SERVER.md](docs/SERVER.md): the authenticated API: routes, configuration, user provisioning, and deployment.
 - [docs/STATES.md](docs/STATES.md): state machines for the app lifecycle.

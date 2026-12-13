@@ -1,5 +1,11 @@
 import "fake-indexeddb/auto";
-import type { MailRefreshPayload, PollAuthErrorPayload } from "@nullinbox/client";
+import type {
+  Account,
+  Label,
+  MailRefreshPayload,
+  MessageSummary,
+  PollAuthErrorPayload,
+} from "@nullinbox/client";
 import { describe, expect, it } from "vitest";
 
 import { createWebClient } from "../src/lib/web-client/client";
@@ -39,18 +45,44 @@ const inbound = {
   ],
 };
 
-interface FakeMailbox {
-  list: unknown;
-  detail: Record<string, unknown>;
-  onSend?: (body: unknown) => void;
+const createdAt = "2026-12-09T00:00:00.000Z";
+
+interface ApiMessage extends MessageSummary {
+  toAddress: string;
+  recipients: string[];
+  cc: string | null;
+  bcc: string | null;
+  bodyText: string | null;
+  bodyHtml: string | null;
+  attachments: never[];
 }
 
-function fakeFetch(mailbox: FakeMailbox): typeof fetch {
+interface ApiState {
+  accounts: Account[];
+  messages: ApiMessage[];
+  labels: Label[];
+  pendingSync: number;
+  sent: unknown[];
+  unauthorized?: boolean;
+}
+
+function newState(): ApiState {
+  return { accounts: [], messages: [], labels: [], pendingSync: 1, sent: [] };
+}
+
+function bodyOf(init?: RequestInit): unknown {
+  return JSON.parse(String(init?.body ?? "null")) as unknown;
+}
+
+/** A small in-memory stand-in for the server mail API. */
+function fakeApi(state: ApiState): typeof fetch {
   return async (input, init) => {
     const url = new URL(String(input), "http://localhost");
+    const method = (init?.method ?? "GET").toUpperCase();
+    const parts = url.pathname.split("/").filter((part) => part.length > 0);
 
     if (url.pathname === "/api/session") {
-      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (method === "DELETE") return new Response(null, { status: 204 });
       return Response.json({
         authenticated: true,
         domain: "nullinbox.fun",
@@ -58,26 +90,131 @@ function fakeFetch(mailbox: FakeMailbox): typeof fetch {
       });
     }
 
-    if (url.pathname === "/api/mail/receiving") {
-      return Response.json(mailbox.list);
+    if (state.unauthorized) {
+      return Response.json(
+        { error: { code: "unauthorized", message: "Session expired" } },
+        { status: 401 },
+      );
     }
 
-    if (url.pathname.startsWith("/api/mail/receiving/")) {
-      const id = decodeURIComponent(url.pathname.slice("/api/mail/receiving/".length));
-      const detail = mailbox.detail[id];
-      if (detail === undefined) {
+    if (url.pathname === "/api/mail/accounts") {
+      if (method === "POST") {
+        const account: Account = {
+          id: state.accounts.length + 1,
+          address: "jazz-hornet-42@nullinbox.fun",
+          name: "Jazz Hornet 42",
+          createdAt,
+        };
+        state.accounts.push(account);
+        return Response.json(account, { status: 201 });
+      }
+      return Response.json({ accounts: state.accounts });
+    }
+
+    if (parts[0] === "api" && parts[1] === "mail" && parts[2] === "accounts") {
+      const id = Number(parts[3]);
+      if (parts.length === 4 && method === "DELETE") {
+        state.accounts = state.accounts.filter((account) => account.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      if (parts.length === 5 && parts[4] === "messages") {
+        return Response.json({
+          messages: state.messages.filter((message) => message.accountId === id),
+        });
+      }
+    }
+
+    if (url.pathname === "/api/mail/sync" && method === "POST") {
+      const account = state.accounts[0];
+      if (account !== undefined && state.pendingSync > 0) {
+        state.pendingSync -= 1;
+        state.messages.push({
+          id: state.messages.length + 1,
+          accountId: account.id,
+          fromAddress: "sender@example.com",
+          subject: "Hello",
+          receivedAt: createdAt,
+          isRead: false,
+          hasAttachments: true,
+          labelIds: [],
+          toAddress: account.address,
+          recipients: [account.address],
+          cc: null,
+          bcc: null,
+          bodyText: "Hi",
+          bodyHtml: "<p>Hi</p>",
+          attachments: [],
+        });
+        return Response.json({ newMessages: 1, accountIds: [account.id] });
+      }
+      return Response.json({ newMessages: 0, accountIds: [] });
+    }
+
+    if (url.pathname === "/api/mail/send" && method === "POST") {
+      state.sent.push(bodyOf(init));
+      return Response.json({ id: "sent_1" });
+    }
+
+    if (parts[0] === "api" && parts[1] === "mail" && parts[2] === "messages") {
+      const id = Number(parts[3]);
+      const message = state.messages.find((item) => item.id === id);
+      if (message === undefined) {
         return Response.json(
-          { error: { code: "not_found", message: "No such message" } },
+          { error: { code: "message_not_found", message: "No such message" } },
           { status: 404 },
         );
       }
-      return Response.json(detail);
+      if (parts.length === 4 && method === "GET") {
+        return Response.json(message);
+      }
+      if (parts.length === 4 && method === "PATCH") {
+        const body = bodyOf(init) as { isRead?: boolean };
+        message.isRead = body.isRead === true;
+        return new Response(null, { status: 204 });
+      }
+      if (parts.length === 4 && method === "DELETE") {
+        state.messages = state.messages.filter((item) => item.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      if (parts.length === 5 && parts[4] === "labels" && method === "POST") {
+        const body = bodyOf(init) as { labelId: number };
+        message.labelIds = [...new Set([...(message.labelIds ?? []), body.labelId])];
+        return new Response(null, { status: 204 });
+      }
+      if (parts.length === 6 && parts[4] === "labels" && method === "DELETE") {
+        const labelId = Number(parts[5]);
+        message.labelIds = (message.labelIds ?? []).filter(
+          (existing) => existing !== labelId,
+        );
+        return new Response(null, { status: 204 });
+      }
     }
 
-    if (url.pathname === "/api/mail/send") {
-      const body = JSON.parse(String(init?.body ?? "null")) as unknown;
-      mailbox.onSend?.(body);
-      return Response.json({ id: "sent_1" });
+    if (url.pathname === "/api/mail/labels") {
+      if (method === "POST") {
+        const body = bodyOf(init) as { name: string; color: Label["color"] };
+        const label: Label = {
+          id: state.labels.length + 1,
+          name: body.name,
+          color: body.color,
+        };
+        state.labels.push(label);
+        return Response.json(label, { status: 201 });
+      }
+      return Response.json({ labels: state.labels });
+    }
+
+    if (parts[0] === "api" && parts[1] === "mail" && parts[2] === "labels") {
+      const id = Number(parts[3]);
+      if (parts.length === 4 && method === "DELETE") {
+        state.labels = state.labels.filter((label) => label.id !== id);
+        for (const message of state.messages) {
+          message.labelIds = (message.labelIds ?? []).filter(
+            (existing) => existing !== id,
+          );
+        }
+        return new Response(null, { status: 204 });
+      }
     }
 
     return Response.json(
@@ -192,44 +329,15 @@ describe("browser store", () => {
 });
 
 describe("web MailClient", () => {
-  it("polls matching mail, stays idempotent, sends, and emits a refresh", async () => {
-    const store = createMailStore({
-      dbName: uniqueDb(),
-      sanitize: (html) => html,
-      now: () => "2026-12-09T00:00:00.000Z",
-    });
-    const account = await store.insertAccount("jazz-hornet-42@nullinbox.fun");
-
-    const sent: unknown[] = [];
-    const fetchImpl = fakeFetch({
-      list: {
-        has_more: false,
-        data: [
-          {
-            id: "e_1",
-            from: "sender@example.com",
-            to: ["jazz-hornet-42@nullinbox.fun"],
-          },
-          {
-            id: "e_foreign",
-            from: "stranger@example.com",
-            to: ["nobody@nullinbox.fun"],
-          },
-        ],
-      },
-      detail: { e_1: inbound },
-      onSend: (body) => sent.push(body),
-    });
-
+  it("uses the server for accounts, sync, messages, labels and sending", async () => {
+    const store = createMailStore({ dbName: uniqueDb(), sanitize: (html) => html });
+    const state = newState();
     const client = createWebClient({
-      fetchImpl,
+      fetchImpl: fakeApi(state),
       store,
       sanitize: (html) => html,
       autoPoll: false,
-      random: () => 0.5,
     });
-    const refreshes: MailRefreshPayload[] = [];
-    client.onMailRefresh((payload) => refreshes.push(payload));
 
     const auth = await client.getAuthStatus();
     expect(auth).toEqual({
@@ -238,15 +346,36 @@ describe("web MailClient", () => {
       isAdmin: false,
     });
 
-    await client.pollNow();
-    const messages = await client.listMessages(account.id);
-    expect(messages.map((message) => message.fromAddress)).toEqual([
-      "sender@example.com",
+    expect(await client.listAccounts()).toEqual([]);
+    const account = await client.addAccount();
+    expect(account.address).toBe("jazz-hornet-42@nullinbox.fun");
+    expect(account.name).toBe("Jazz Hornet 42");
+    expect((await client.listAccounts()).map((item) => item.id)).toEqual([
+      account.id,
     ]);
-    expect(refreshes.at(-1)).toEqual({ accountId: account.id, newMessages: 1 });
+
+    const refreshes: MailRefreshPayload[] = [];
+    client.onMailRefresh((payload) => refreshes.push(payload));
 
     await client.pollNow();
-    expect(await client.listMessages(account.id)).toHaveLength(1);
+    expect(refreshes.at(-1)).toEqual({ accountId: account.id, newMessages: 1 });
+
+    const messages = await client.listMessages(account.id);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      fromAddress: "sender@example.com",
+      hasAttachments: true,
+      isRead: false,
+      labelIds: [],
+    });
+
+    await client.markRead(messages[0].id, true);
+    expect((await client.listMessages(account.id))[0].isRead).toBe(true);
+
+    const full = await client.getMessage(messages[0].id);
+    expect(full.bodyHtml).toBe("<p>Hi</p>");
+
+    await client.pollNow();
     expect(refreshes.at(-1)).toEqual({ accountId: null, newMessages: 0 });
 
     const receipt = await client.sendEmail(
@@ -257,51 +386,37 @@ describe("web MailClient", () => {
       "Hello",
     );
     expect(receipt.id).toBe("sent_1");
-    expect(sent[0]).toMatchObject({
-      from: "jazz-hornet-42@nullinbox.fun",
+    expect(state.sent[0]).toMatchObject({
+      accountId: account.id,
       to: "friend@example.com",
       subject: "Hello",
     });
+
+    expect(await client.listLabels?.()).toEqual([]);
+    const label = await client.createLabel?.("Invoices", "pink");
+    expect(label).toEqual({ id: 1, name: "Invoices", color: "pink" });
+
+    await client.setMessageLabel?.(messages[0].id, 1, true);
+    expect((await client.listMessages(account.id))[0].labelIds).toEqual([1]);
+    await client.setMessageLabel?.(messages[0].id, 1, false);
+    expect((await client.listMessages(account.id))[0].labelIds).toEqual([]);
+
+    await client.deleteLabel?.(1);
+    expect(await client.listLabels?.()).toEqual([]);
+
+    await client.deleteMessage(messages[0].id);
+    expect(await client.listMessages(account.id)).toEqual([]);
+
+    await client.deleteAccount(account.id);
+    expect(await client.listAccounts()).toEqual([]);
   });
 
-  it("mints and stores an account on the login domain", async () => {
+  it("reports an expired session when a sync gets a 401", async () => {
     const store = createMailStore({ dbName: uniqueDb(), sanitize: (html) => html });
+    const state = newState();
+    state.unauthorized = true;
     const client = createWebClient({
-      fetchImpl: fakeFetch({ list: { has_more: false, data: [] }, detail: {} }),
-      store,
-      sanitize: (html) => html,
-      autoPoll: false,
-      random: () => 0.5,
-    });
-
-    await client.getAuthStatus();
-    const account = await client.addAccount();
-
-    expect(account.address).toMatch(/^[a-z]+-[a-z]+-\d+@nullinbox\.fun$/);
-    expect(account.name).toBe(displayName(account.address.split("@")[0]));
-    expect(await client.listAccounts()).toHaveLength(1);
-  });
-
-  it("reports an expired session when a poll gets a 401", async () => {
-    const store = createMailStore({ dbName: uniqueDb(), sanitize: (html) => html });
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(String(input), "http://localhost");
-      if (url.pathname === "/api/session") {
-        if (init?.method === "DELETE") return new Response(null, { status: 204 });
-        return Response.json({
-          authenticated: true,
-          domain: "nullinbox.fun",
-          isAdmin: false,
-        });
-      }
-      return Response.json(
-        { error: { code: "unauthorized", message: "Session expired" } },
-        { status: 401 },
-      );
-    };
-
-    const client = createWebClient({
-      fetchImpl,
+      fetchImpl: fakeApi(state),
       store,
       sanitize: (html) => html,
       autoPoll: false,

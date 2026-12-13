@@ -3,6 +3,8 @@ import type {
   AdminUser,
   AuthStatus,
   CmdError,
+  Label,
+  LabelColor,
   MailClient,
   MailRefreshPayload,
   MessageFull,
@@ -13,45 +15,19 @@ import type {
   Theme,
 } from "@nullinbox/client";
 
-import { selectAccount } from "./foreign";
-import { displayName, mintLocalPart } from "./mint";
 import { sanitizeHtml } from "./sanitize";
-import {
-  createMailStore,
-  type MailStore,
-  type ReceivedDetail,
-} from "./store";
+import { createMailStore, type MailStore } from "./store";
 
 export interface WebClientOptions {
   fetchImpl?: typeof fetch;
+  /** Device-local config only: the mail domain and theme. */
   store?: MailStore;
   sanitize?: (html: string) => string;
-  random?: () => number;
   pollIntervalMs?: number;
   autoPoll?: boolean;
 }
 
-const MAX_MINT_ATTEMPTS = 5;
 const DEFAULT_POLL_MS = 30_000;
-const MAX_PAGES_PER_POLL = 50;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string");
-}
-
-function isConstraintError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    (error as { name?: unknown }).name === "ConstraintError"
-  );
-}
 
 function cmdError(code: string, message: string): CmdError {
   return { code, message };
@@ -62,7 +38,9 @@ async function responseError(response: Response): Promise<CmdError> {
   let code = "unexpected_error";
   let message = `The request failed with status ${response.status}.`;
   try {
-    const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+    const body = (await response.json()) as {
+      error?: { code?: unknown; message?: unknown };
+    };
     if (typeof body.error?.code === "string") code = body.error.code;
     if (typeof body.error?.message === "string") message = body.error.message;
   } catch {
@@ -79,15 +57,16 @@ function networkError(error: unknown): CmdError {
 }
 
 /**
- * The web `MailClient`. It calls the same-origin `/api` routes with the
- * httpOnly session cookie and keeps accounts, messages, and tombstones in
- * IndexedDB. See docs/WEB_PLATFORM.md decisions 25 and 27.
+ * The web `MailClient`. Accounts, messages, labels and tombstones live on the
+ * server and are scoped to the signed-in user; the browser store keeps only the
+ * device theme and the learned mail domain.
+ *
+ * See docs/WEB_PLATFORM.md decision 29.
  */
 export function createWebClient(options: WebClientOptions = {}): MailClient {
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => fetch(input, init));
   const sanitize = options.sanitize ?? sanitizeHtml;
-  const random = options.random ?? Math.random;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
   const autoPoll = options.autoPoll ?? true;
   const store = options.store ?? createMailStore({ sanitize });
@@ -102,7 +81,7 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
   let timer: number | null = null;
   let visibilityBound = false;
 
-  async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function request(path: string, init: RequestInit = {}): Promise<Response> {
     let response: Response;
     try {
       response = await fetchImpl(path, { credentials: "same-origin", ...init });
@@ -110,7 +89,16 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
       throw networkError(error);
     }
     if (!response.ok) throw await responseError(response);
+    return response;
+  }
+
+  async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await request(path, init);
     return (await response.json()) as T;
+  }
+
+  async function voidRequest(path: string, init: RequestInit = {}): Promise<void> {
+    await request(path, init);
   }
 
   async function applyAuth(status: AuthStatus): Promise<AuthStatus> {
@@ -153,86 +141,27 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     });
   }
 
-  async function runPoll(): Promise<void> {
+  async function runSync(): Promise<void> {
     if (!authenticated) return;
 
-    const accounts = await store.listAccounts();
-    const changed = new Set<number>();
-    let newMessages = 0;
-    let after: string | undefined;
-
-    for (let page = 0; page < MAX_PAGES_PER_POLL; page += 1) {
-      const query = new URLSearchParams({ limit: "100" });
-      if (after !== undefined) query.set("after", after);
-
-      let response: Response;
-      try {
-        response = await fetchImpl(`/api/mail/receiving?${query.toString()}`, {
-          credentials: "same-origin",
-        });
-      } catch {
-        return; // A transient network failure; retry on the next cycle.
-      }
-
-      if (response.status === 401) {
+    let body: { newMessages?: unknown; accountIds?: unknown };
+    try {
+      body = await jsonRequest<typeof body>("/api/mail/sync", { method: "POST" });
+    } catch (error) {
+      if ((error as CmdError).code === "unauthorized") {
         await expireSession();
         return;
       }
-      if (!response.ok) return;
-
-      let body: { has_more?: unknown; data?: unknown };
-      try {
-        body = (await response.json()) as typeof body;
-      } catch {
-        return;
-      }
-
-      const entries = Array.isArray(body.data) ? body.data : [];
-      for (const entry of entries) {
-        if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {
-          continue;
-        }
-        const id = entry.id;
-        if (await store.isKnown(id)) continue;
-
-        const match = selectAccount(stringArray(entry.to), accounts);
-        if (match === null) continue;
-
-        let detailResponse: Response;
-        try {
-          detailResponse = await fetchImpl(
-            `/api/mail/receiving/${encodeURIComponent(id)}`,
-            { credentials: "same-origin" },
-          );
-        } catch {
-          continue;
-        }
-        if (detailResponse.status === 401) {
-          await expireSession();
-          return;
-        }
-        if (!detailResponse.ok) continue;
-
-        let detail: ReceivedDetail;
-        try {
-          detail = (await detailResponse.json()) as ReceivedDetail;
-        } catch {
-          continue;
-        }
-
-        if (await store.insertMessage(match.accountId, detail)) {
-          newMessages += 1;
-          changed.add(match.accountId);
-        }
-      }
-
-      const last = entries[entries.length - 1];
-      after = isRecord(last) && typeof last.id === "string" ? last.id : undefined;
-      if (body.has_more !== true || after === undefined) break;
+      return; // A transient failure; retry on the next cycle.
     }
 
+    const newMessages =
+      typeof body.newMessages === "number" ? body.newMessages : 0;
+    const accountIds = Array.isArray(body.accountIds)
+      ? body.accountIds.filter((id): id is number => typeof id === "number")
+      : [];
     emitRefresh({
-      accountId: changed.size === 1 ? [...changed][0] : null,
+      accountId: accountIds.length === 1 ? accountIds[0] : null,
       newMessages,
     });
   }
@@ -240,7 +169,7 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
   function pollNow(): Promise<void> {
     if (!authenticated) return Promise.resolve();
     if (inFlight !== null) return inFlight;
-    inFlight = runPoll().finally(() => {
+    inFlight = runSync().finally(() => {
       inFlight = null;
     });
     return inFlight;
@@ -265,29 +194,6 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     }
   }
 
-  async function mintAndInsert(): Promise<Account> {
-    const addressDomain = domain ?? (await store.getConfig("domain"));
-    if (addressDomain === null || addressDomain.length === 0) {
-      throw cmdError("config_error", "Log in first so the app learns the mail domain.");
-    }
-
-    for (let attempt = 0; attempt < MAX_MINT_ATTEMPTS; attempt += 1) {
-      const localPart = mintLocalPart(random);
-      const address = `${localPart}@${addressDomain}`;
-      try {
-        return await store.insertAccount(address, displayName(localPart));
-      } catch (error) {
-        if (isConstraintError(error)) continue;
-        throw cmdError("database_error", "Could not save the new account.");
-      }
-    }
-
-    throw cmdError(
-      "mint_collision",
-      `Could not mint a unique address after ${MAX_MINT_ATTEMPTS} attempts.`,
-    );
-  }
-
   return {
     async getAuthStatus() {
       return getAuthStatus();
@@ -307,16 +213,7 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     },
 
     async logout() {
-      let response: Response;
-      try {
-        response = await fetchImpl("/api/session", {
-          method: "DELETE",
-          credentials: "same-origin",
-        });
-      } catch (error) {
-        throw networkError(error);
-      }
-      if (!response.ok) throw await responseError(response);
+      await voidRequest("/api/session", { method: "DELETE" });
       authenticated = false;
     },
 
@@ -336,65 +233,88 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
       await store.setConfig("theme", theme);
     },
 
-    listAccounts() {
-      return store.listAccounts();
+    async listAccounts() {
+      const body = await jsonRequest<{ accounts: Account[] }>("/api/mail/accounts");
+      return body.accounts;
     },
 
     addAccount() {
-      return mintAndInsert();
+      return jsonRequest<Account>("/api/mail/accounts", { method: "POST" });
     },
 
     async deleteAccount(id) {
-      if (!(await store.deleteAccount(id))) {
-        throw cmdError("account_not_found", "That account no longer exists.");
-      }
+      await voidRequest(`/api/mail/accounts/${id}`, { method: "DELETE" });
     },
 
-    listMessages(accountId) {
-      return store.listMessages(accountId);
+    async listMessages(accountId) {
+      const body = await jsonRequest<{ messages: MessageSummary[] }>(
+        `/api/mail/accounts/${accountId}/messages`,
+      );
+      return body.messages;
     },
 
     async getMessage(id) {
-      const message: MessageFull | null = await store.getMessage(id);
-      if (message === null) {
-        throw cmdError("message_not_found", "That message no longer exists.");
-      }
-      return message;
+      const message = await jsonRequest<MessageFull>(`/api/mail/messages/${id}`);
+      return {
+        ...message,
+        bodyHtml:
+          message.bodyHtml === null ? null : sanitize(message.bodyHtml),
+      };
     },
 
     async markRead(id, read) {
-      if (!(await store.markRead(id, read))) {
-        throw cmdError("message_not_found", "That message no longer exists.");
-      }
+      await voidRequest(`/api/mail/messages/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ isRead: read }),
+      });
     },
 
     async deleteMessage(id) {
-      if (!(await store.deleteMessage(id))) {
-        throw cmdError("message_not_found", "That message no longer exists.");
-      }
+      await voidRequest(`/api/mail/messages/${id}`, { method: "DELETE" });
     },
 
     pollNow,
 
     async sendEmail(accountId, to, subject, html, text): Promise<SendReceipt> {
-      const account = await store.getAccount(accountId);
-      if (account === null) {
-        throw cmdError("account_not_found", "That account no longer exists.");
-      }
       if (!to.includes("@")) {
         throw cmdError("invalid_recipient", "Enter a valid recipient address.");
       }
-
       return jsonRequest<SendReceipt>("/api/mail/send", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          from: account.address,
-          to,
-          subject,
-          html,
-          text,
-        }),
+        body: JSON.stringify({ accountId, to, subject, html, text }),
+      });
+    },
+
+    async listLabels(): Promise<Label[]> {
+      const body = await jsonRequest<{ labels: Label[] }>("/api/mail/labels");
+      return body.labels;
+    },
+
+    createLabel(name: string, color: LabelColor): Promise<Label> {
+      return jsonRequest<Label>("/api/mail/labels", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, color }),
+      });
+    },
+
+    async deleteLabel(id) {
+      await voidRequest(`/api/mail/labels/${id}`, { method: "DELETE" });
+    },
+
+    async setMessageLabel(messageId, labelId, on) {
+      if (on) {
+        await voidRequest(`/api/mail/messages/${messageId}/labels`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ labelId }),
+        });
+        return;
+      }
+      await voidRequest(`/api/mail/messages/${messageId}/labels/${labelId}`, {
+        method: "DELETE",
       });
     },
 
@@ -421,31 +341,15 @@ export function createWebClient(options: WebClientOptions = {}): MailClient {
     },
 
     async adminResetPassword(id, password) {
-      let response: Response;
-      try {
-        response = await fetchImpl(`/api/admin/users/${id}/password`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ password }),
-        });
-      } catch (error) {
-        throw networkError(error);
-      }
-      if (!response.ok) throw await responseError(response);
+      await voidRequest(`/api/admin/users/${id}/password`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
     },
 
     async adminDeleteUser(id) {
-      let response: Response;
-      try {
-        response = await fetchImpl(`/api/admin/users/${id}`, {
-          method: "DELETE",
-          credentials: "same-origin",
-        });
-      } catch (error) {
-        throw networkError(error);
-      }
-      if (!response.ok) throw await responseError(response);
+      await voidRequest(`/api/admin/users/${id}`, { method: "DELETE" });
     },
 
     onMailRefresh(handler) {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { randomInt } from "node:crypto";
 
 import { ApiError } from "./errors";
 import {
@@ -17,6 +18,7 @@ import {
   userNotFound,
   errorResponse,
 } from "./http";
+import { isLabelColor } from "./mail-db";
 import {
   equalizeTiming,
   hashPassword,
@@ -26,7 +28,8 @@ import {
 } from "./password";
 import { collectSecrets } from "./secrets";
 import { signSession } from "./token";
-import type { Deps, SendInput } from "./types";
+import { displayName, mintLocalPart } from "../web-client/mint";
+import type { Deps, LabelColor, SendInput } from "./types";
 
 export type RouteHandler = (
   request: Request,
@@ -63,18 +66,36 @@ const setPasswordSchema = z.object({
   password: passwordField,
 });
 
-const sendSchema = z.object({
-  from: z.email(),
-  to: z.union([z.email(), z.array(z.email()).min(1).max(50)]),
-  subject: z
-    .string()
-    .max(998)
-    .refine(
-      (value) => !/[\u0000-\u001f\u007f]/.test(value),
-      "must not contain control characters",
-    ),
-  html: z.string().min(1).max(MAX_CONTENT_CHARS),
-  text: z.string().max(MAX_CONTENT_CHARS).optional(),
+const sendSchema = z
+  .object({
+    accountId: z.number().int().positive().optional(),
+    from: z.email().optional(),
+    to: z.union([z.email(), z.array(z.email()).min(1).max(50)]),
+    subject: z
+      .string()
+      .max(998)
+      .refine(
+        (value) => !/[\u0000-\u001f\u007f]/.test(value),
+        "must not contain control characters",
+      ),
+    html: z.string().min(1).max(MAX_CONTENT_CHARS),
+    text: z.string().max(MAX_CONTENT_CHARS).optional(),
+  })
+  .refine((value) => value.accountId !== undefined || value.from !== undefined, {
+    message: "accountId or from is required",
+  });
+
+const createLabelSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  color: z.string().optional(),
+});
+
+const messageLabelSchema = z.object({
+  labelId: z.number().int().positive(),
+});
+
+const messagePatchSchema = z.object({
+  isRead: z.boolean(),
 });
 
 /** Run a handler body and map any thrown error to the error envelope. */
@@ -178,21 +199,350 @@ export function receivingGet(
   }, deps);
 }
 
+/** A positive integer route parameter, or a 400. */
+function parseId(raw: string | undefined): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ApiError(400, "invalid_request", "A valid id is required");
+  }
+  return value;
+}
+
+/** A uniform random number in [0,1) from the CSPRNG, for address minting. */
+function secureRandom(): number {
+  return randomInt(0, 2 ** 47) / 2 ** 47;
+}
+
+/** One page of a provider list response, narrowed without trusting its shape. */
+function providerEntries(page: unknown): unknown[] {
+  if (!isRecord(page) || !Array.isArray(page.data)) return [];
+  return page.data;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizedRecipients(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim().toLowerCase());
+}
+
+export function accountsListGet(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    return json({ accounts: await deps.mail.listAccounts(user.userId) });
+  }, deps);
+}
+
+const MAX_MINT_ATTEMPTS = 5;
+
+export function accountsCreatePost(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    await deps.mail.ensureDefaultLabels(user.userId);
+
+    for (let attempt = 0; attempt < MAX_MINT_ATTEMPTS; attempt += 1) {
+      const localPart = mintLocalPart(secureRandom);
+      const address = `${localPart}@${deps.env.domain}`;
+      const account = await deps.mail.insertAccount(
+        user.userId,
+        address,
+        displayName(localPart),
+      );
+      if (account !== null) return json(account, 201);
+    }
+
+    throw new ApiError(
+      500,
+      "mint_collision",
+      `Could not mint a unique address after ${MAX_MINT_ATTEMPTS} attempts.`,
+    );
+  }, deps);
+}
+
+export function accountsDelete(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const id = parseId(params.id);
+    if (!(await deps.mail.deleteAccount(user.userId, id))) {
+      throw new ApiError(404, "account_not_found", "That account no longer exists");
+    }
+    return new Response(null, { status: 204 });
+  }, deps);
+}
+
+export function messagesListGet(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const accountId = parseId(params.id);
+    if ((await deps.mail.getAccount(user.userId, accountId)) === null) {
+      throw new ApiError(404, "account_not_found", "That account no longer exists");
+    }
+    return json({
+      messages: await deps.mail.listMessages(user.userId, accountId),
+    });
+  }, deps);
+}
+
+export function messageGet(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const message = await deps.mail.getMessage(user.userId, parseId(params.id));
+    if (message === null) {
+      throw new ApiError(404, "message_not_found", "That message no longer exists");
+    }
+    return json(message);
+  }, deps);
+}
+
+export function messagePatch(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const parsed = messagePatchSchema.safeParse(await readJson(request));
+    if (!parsed.success) {
+      throw new ApiError(400, "invalid_request", "isRead must be a boolean");
+    }
+    const id = parseId(params.id);
+    if (!(await deps.mail.markRead(user.userId, id, parsed.data.isRead))) {
+      throw new ApiError(404, "message_not_found", "That message no longer exists");
+    }
+    return new Response(null, { status: 204 });
+  }, deps);
+}
+
+export function messageDelete(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    if (!(await deps.mail.deleteMessage(user.userId, parseId(params.id)))) {
+      throw new ApiError(404, "message_not_found", "That message no longer exists");
+    }
+    return new Response(null, { status: 204 });
+  }, deps);
+}
+
+export function messageLabelPost(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const parsed = messageLabelSchema.safeParse(await readJson(request));
+    if (!parsed.success) {
+      throw new ApiError(400, "invalid_request", "labelId must be a positive integer");
+    }
+    const ok = await deps.mail.addMessageLabel(
+      user.userId,
+      parseId(params.id),
+      parsed.data.labelId,
+    );
+    if (!ok) {
+      throw new ApiError(404, "not_found", "That message or label no longer exists");
+    }
+    return new Response(null, { status: 204 });
+  }, deps);
+}
+
+export function messageLabelDelete(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const ok = await deps.mail.removeMessageLabel(
+      user.userId,
+      parseId(params.id),
+      parseId(params.labelId),
+    );
+    if (!ok) {
+      throw new ApiError(404, "not_found", "That message or label no longer exists");
+    }
+    return new Response(null, { status: 204 });
+  }, deps);
+}
+
+export function labelsListGet(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    await deps.mail.ensureDefaultLabels(user.userId);
+    return json({ labels: await deps.mail.listLabels(user.userId) });
+  }, deps);
+}
+
+export function labelsCreatePost(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const parsed = createLabelSchema.safeParse(await readJson(request));
+    if (!parsed.success) {
+      throw new ApiError(400, "invalid_request", "A label name and colour are required");
+    }
+    let color: LabelColor = "grey";
+    if (parsed.data.color !== undefined) {
+      if (!isLabelColor(parsed.data.color)) {
+        throw new ApiError(400, "invalid_request", "Unknown label colour");
+      }
+      color = parsed.data.color;
+    }
+    const label = await deps.mail.createLabel(user.userId, parsed.data.name, color);
+    if (label === null) {
+      throw new ApiError(409, "label_exists", "You already have a label with that name");
+    }
+    return json(label, 201);
+  }, deps);
+}
+
+export function labelsDelete(
+  request: Request,
+  deps: Deps,
+  params: Record<string, string>,
+): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    if (!(await deps.mail.deleteLabel(user.userId, parseId(params.id)))) {
+      throw new ApiError(404, "label_not_found", "That label no longer exists");
+    }
+    return new Response(null, { status: 204 });
+  }, deps);
+}
+
+const MAX_SYNC_PAGES = 50;
+
+/**
+ * Pull the provider's received-mail pages and store the messages addressed to
+ * one of the signed-in user's accounts. The provider list is domain-wide, so
+ * the recipient match is the tenant boundary: anything not addressed to one of
+ * this user's accounts is dropped and never stored.
+ */
+export function syncPost(request: Request, deps: Deps): Promise<Response> {
+  return guard(async () => {
+    const user = await requireAuth(request, deps);
+    await deps.mail.ensureSchema();
+    const accounts = await deps.mail.listAccounts(user.userId);
+
+    const changed = new Set<number>();
+    let newMessages = 0;
+    let after: string | undefined;
+
+    for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
+      const listing = await deps.resend.listReceiving({ limit: 100, after });
+      const entries = providerEntries(listing);
+
+      for (const entry of entries) {
+        if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {
+          continue;
+        }
+        const id = entry.id;
+        const recipients = normalizedRecipients(entry.to);
+        const matched = accounts.find((account) =>
+          recipients.includes(account.address.trim().toLowerCase()),
+        );
+        if (matched === undefined) continue;
+        if (await deps.mail.isKnown(matched.id, id)) continue;
+
+        const detail = await deps.resend.getReceiving(id);
+        if (!isRecord(detail)) continue;
+        assertNoSecretLeak(detail, collectSecrets(deps.env));
+        if (await deps.mail.insertMessage(user.userId, matched.id, detail)) {
+          newMessages += 1;
+          changed.add(matched.id);
+        }
+      }
+
+      const last = entries[entries.length - 1];
+      after = isRecord(last) && typeof last.id === "string" ? last.id : undefined;
+      if (!isRecord(listing) || listing.has_more !== true || after === undefined) {
+        break;
+      }
+    }
+
+    return json({ newMessages, accountIds: [...changed] });
+  }, deps);
+}
+
 export function sendPost(request: Request, deps: Deps): Promise<Response> {
   return guard(async () => {
-    await requireAuth(request, deps);
+    const user = await requireAuth(request, deps);
     const parsed = sendSchema.safeParse(await readJson(request));
     if (!parsed.success) {
       throw new ApiError(
         400,
         "invalid_request",
-        "from, to, subject, and html are required and must be well formed",
+        "accountId or from, to, subject, and html are required and must be well formed",
       );
     }
-    const input: SendInput = parsed.data;
-    if (domainOf(input.from) !== deps.env.domain) {
+
+    await deps.mail.ensureSchema();
+    let from: string;
+    if (parsed.data.accountId !== undefined) {
+      const account = await deps.mail.getAccount(user.userId, parsed.data.accountId);
+      if (account === null) {
+        throw new ApiError(404, "account_not_found", "That account no longer exists");
+      }
+      from = account.address;
+    } else {
+      from = parsed.data.from ?? "";
+      // Server-owned accounts are the tenant boundary. A legacy native client
+      // that has not moved its accounts to the server (none exist for the user)
+      // keeps working from its local address list.
+      const owned = await deps.mail.listAccounts(user.userId);
+      if (
+        owned.length > 0 &&
+        !owned.some((account) => account.address.toLowerCase() === from.toLowerCase())
+      ) {
+        throw new ApiError(
+          403,
+          "from_not_owned",
+          "That address is not one of your accounts",
+        );
+      }
+    }
+
+    if (domainOf(from) !== deps.env.domain) {
       throw new ApiError(400, "invalid_request", "The from address must be on the configured domain");
     }
+    const input: SendInput = {
+      from,
+      to: parsed.data.to,
+      subject: parsed.data.subject,
+      html: parsed.data.html,
+      text: parsed.data.text,
+    };
     const receipt = await deps.resend.sendEmail(input);
     assertNoSecretLeak(receipt, collectSecrets(deps.env));
     return json(receipt);
@@ -298,6 +648,11 @@ export function adminDeleteUserDelete(
         "An administrator cannot delete their own account",
       );
     }
+    // The mail tables carry no database-level cascade to `users`, so remove
+    // the user's mail before deleting the user. A failure here leaves the user
+    // in place rather than orphaning their rows.
+    await deps.mail.ensureSchema();
+    await deps.mail.deleteUserData(id);
     if (!(await deps.users.deleteUserById(id))) {
       throw userNotFound();
     }
@@ -322,6 +677,23 @@ export const ROUTES: RouteDefinition[] = [
   { method: "GET", pattern: "/mail/receiving", handler: receivingListGet },
   { method: "GET", pattern: "/mail/receiving/:id", handler: receivingGet },
   { method: "POST", pattern: "/mail/send", handler: sendPost },
+  { method: "POST", pattern: "/mail/sync", handler: syncPost },
+  { method: "GET", pattern: "/mail/accounts", handler: accountsListGet },
+  { method: "POST", pattern: "/mail/accounts", handler: accountsCreatePost },
+  { method: "DELETE", pattern: "/mail/accounts/:id", handler: accountsDelete },
+  { method: "GET", pattern: "/mail/accounts/:id/messages", handler: messagesListGet },
+  { method: "GET", pattern: "/mail/messages/:id", handler: messageGet },
+  { method: "PATCH", pattern: "/mail/messages/:id", handler: messagePatch },
+  { method: "DELETE", pattern: "/mail/messages/:id", handler: messageDelete },
+  { method: "POST", pattern: "/mail/messages/:id/labels", handler: messageLabelPost },
+  {
+    method: "DELETE",
+    pattern: "/mail/messages/:id/labels/:labelId",
+    handler: messageLabelDelete,
+  },
+  { method: "GET", pattern: "/mail/labels", handler: labelsListGet },
+  { method: "POST", pattern: "/mail/labels", handler: labelsCreatePost },
+  { method: "DELETE", pattern: "/mail/labels/:id", handler: labelsDelete },
   { method: "GET", pattern: "/admin/users", handler: adminListUsersGet },
   { method: "POST", pattern: "/admin/users", handler: adminCreateUserPost },
   { method: "PATCH", pattern: "/admin/users/:id", handler: adminSetAdminPatch },

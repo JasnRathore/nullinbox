@@ -1,8 +1,10 @@
 import { Icon } from "@iconify/react";
-import type { AttachmentMeta, MessageFull } from "@nullinbox/client";
+import type { AttachmentMeta, Label, MessageFull } from "@nullinbox/client";
 
 import { Button } from "./ui/button";
 import { arrowLeft, file, trash } from "../lib/icons";
+import { LABEL_CHIP } from "../lib/labels";
+import { cn } from "../lib/utils";
 
 /** A short local rendering of the stored ISO 8601 timestamp. */
 function formatReceivedAt(value: string): string {
@@ -42,6 +44,10 @@ interface ReadingViewProps {
   error: string | null;
   onBack: () => void;
   onDelete: () => void;
+  /** The labels a message can carry. Absent when the runtime cannot label. */
+  labels?: Label[];
+  onToggleLabel?: (labelId: number, on: boolean) => void;
+  labelError?: string | null;
 }
 
 /**
@@ -56,6 +62,9 @@ export function ReadingView({
   error,
   onBack,
   onDelete,
+  labels,
+  onToggleLabel,
+  labelError,
 }: ReadingViewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -100,6 +109,53 @@ export function ReadingView({
             <h1 className="text-xl font-semibold tracking-tight">
               {message.subject || "(no subject)"}
             </h1>
+            {labels && labels.length > 0 ? (
+              <div className="mt-3 space-y-1.5">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  Labels
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {labels.map((label) => {
+                    const on = (message.labelIds ?? []).includes(label.id);
+                    if (!onToggleLabel) {
+                      if (!on) return null;
+                      return (
+                        <span
+                          key={label.id}
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-xs font-medium",
+                            LABEL_CHIP[label.color],
+                          )}
+                        >
+                          {label.name}
+                        </span>
+                      );
+                    }
+                    return (
+                      <button
+                        key={label.id}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => onToggleLabel(label.id, !on)}
+                        className={cn(
+                          "rounded-full border px-2 py-0.5 text-xs font-medium transition-colors",
+                          on
+                            ? cn("border-transparent", LABEL_CHIP[label.color])
+                            : "border-border text-muted-foreground hover:bg-accent",
+                        )}
+                      >
+                        {label.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                {labelError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {labelError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <dl className="mt-3 space-y-1 text-sm text-muted-foreground">
               <div className="flex gap-2">
                 <dt className="w-12 shrink-0 font-medium">From</dt>

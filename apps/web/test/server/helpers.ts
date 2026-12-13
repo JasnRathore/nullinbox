@@ -1,10 +1,14 @@
+import { createClient } from "@libsql/client";
+
 import { dispatch } from "../../src/lib/server/handlers";
+import { createMailStoreFromClient } from "../../src/lib/server/mail-db";
 import { hashPassword } from "../../src/lib/server/password";
 import { createLoginThrottle } from "../../src/lib/server/throttle";
 import type {
   Deps,
   Env,
   Json,
+  MailStore,
   ReceivingListParams,
   ResendClient,
   SendInput,
@@ -156,6 +160,9 @@ export function makeDeps(overrides: Partial<Deps> = {}): Deps {
   return {
     env: overrides.env ?? TEST_ENV,
     users: overrides.users ?? new FakeUserStore(),
+    mail:
+      overrides.mail ??
+      createMailStoreFromClient(createClient({ url: ":memory:" })),
     resend: overrides.resend ?? new FakeResendClient(),
     throttle: overrides.throttle ?? createLoginThrottle(),
   };

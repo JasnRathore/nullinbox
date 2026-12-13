@@ -4,6 +4,8 @@ import type {
   Account,
   AdminUser,
   AuthStatus,
+  Label,
+  LabelColor,
   MailRefreshPayload,
   MessageFull,
   MessageSummary,
@@ -15,8 +17,9 @@ import type {
 
 /**
  * The data seam between the shared UI and a runtime. The native app implements
- * it over Tauri `invoke` and `listen`. The web app implements it over `fetch`
- * and IndexedDB. A component reads data only through `useMailClient()`.
+ * it over Tauri `invoke` and `listen`. The web app implements it over `fetch`;
+ * only device settings stay in IndexedDB. A component reads data only through
+ * `useMailClient()`.
  *
  * See docs/WEB_PLATFORM.md, "Shared contract".
  */
@@ -37,6 +40,16 @@ export interface MailClient {
   getMessage(id: number): Promise<MessageFull>;
   markRead(id: number, read: boolean): Promise<void>;
   deleteMessage(id: number): Promise<void>;
+
+  /**
+   * Labels are an optional capability. The web runtime stores them on the
+   * server; a runtime that cannot label leaves these undefined and the UI hides
+   * the label controls. See docs/DATA_MODEL.md.
+   */
+  listLabels?(): Promise<Label[]>;
+  createLabel?(name: string, color: LabelColor): Promise<Label>;
+  deleteLabel?(id: number): Promise<void>;
+  setMessageLabel?(messageId: number, labelId: number, on: boolean): Promise<void>;
 
   pollNow(): Promise<void>;
   sendEmail(

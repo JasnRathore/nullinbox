@@ -1,9 +1,9 @@
 # nullinbox server
 
 The nullinbox API is served by the Next.js app in `apps/web`. It logs users in,
-then proxies Resend requests for them. It runs on Vercel at
-`https://mail.nullinbox.fun`, stores users in Turso, and holds the Resend key so
-no client needs it. See the [service architecture](ARCHITECTURE.md#authenticated-service),
+stores the web app's mail per user, and proxies Resend requests. It runs on
+Vercel at `https://mail.nullinbox.fun`, stores users and web mail in Turso, and
+holds the Resend key so no client needs it. See the [service architecture](ARCHITECTURE.md#authenticated-service),
 [the web platform](WEB_PLATFORM.md), and the [design
 decisions](DESIGN.md#authenticated-proxy-decisions) for why it is shaped this
 way.
@@ -18,11 +18,15 @@ The route handlers live in `apps/web/app/api`. The shared server modules live in
 - It exposes a small admin API for managing users. Admin status is read from
   Turso on every request, never trusted from the token alone.
 - It proxies receiving and sending to Resend with its own key.
-- Turso stores users only. There is no account registry, no message store, and
-  no session table.
+- It stores web accounts, messages, attachments, read state, labels, and delete
+  tombstones in the `mail_*` Turso tables, scoped to the signed-in user.
+- Turso has no session table.
 
-Email accounts and messages stay on each device. Every authenticated user has
-domain-wide mail access; local account filtering is not a security boundary.
+Native accounts and messages stay on each device. The API owns the web store,
+where every account, message, and label is reached through
+`mail_accounts.user_id`; another user's id behaves as not found. The raw
+receiving proxy remains domain-wide for the native client, which filters
+locally.
 
 ## Routes
 
@@ -37,7 +41,20 @@ httpOnly cookie.
 | `GET` | `/auth/me` | bearer | Returns the caller's `id`, `username`, and `isAdmin`. |
 | `GET` | `/mail/receiving` | bearer | Proxies one cursor-paginated page of received mail. Query: `limit` (values above 100 clamp to 100; invalid values default to 100) and `after`. |
 | `GET` | `/mail/receiving/:id` | bearer | Proxies one received message. |
-| `POST` | `/mail/send` | bearer | Validates and sends a message. Body: `from`, `to`, `subject`, `html`, optional `text`. |
+| `POST` | `/mail/sync` | bearer | Pulls provider pages, matches recipients to the caller's accounts, and stores new messages. Returns `{ newMessages, accountIds }`. |
+| `GET` | `/mail/accounts` | bearer | Lists the caller's accounts. |
+| `POST` | `/mail/accounts` | bearer | Mints an account on `DOMAIN` and returns it with 201. |
+| `DELETE` | `/mail/accounts/:id` | bearer | Deletes one of the caller's accounts and its mail. Returns 204. |
+| `GET` | `/mail/accounts/:id/messages` | bearer | Lists the caller's messages for one account, newest first. |
+| `GET` | `/mail/messages/:id` | bearer | Returns one message with body, attachments, and labels. |
+| `PATCH` | `/mail/messages/:id` | bearer | Sets read state. Body: `isRead`. Returns 204. |
+| `DELETE` | `/mail/messages/:id` | bearer | Deletes a message and writes a tombstone. Returns 204. |
+| `POST` | `/mail/messages/:id/labels` | bearer | Adds a label to a message. Body: `labelId`. Returns 204. |
+| `DELETE` | `/mail/messages/:id/labels/:labelId` | bearer | Removes a label from a message. Returns 204. |
+| `GET` | `/mail/labels` | bearer | Lists the caller's labels, seeding the starters once. |
+| `POST` | `/mail/labels` | bearer | Creates a label. Body: `name`, optional `color`. Returns 201. |
+| `DELETE` | `/mail/labels/:id` | bearer | Deletes one of the caller's labels. Returns 204. |
+| `POST` | `/mail/send` | bearer | Validates and sends a message. Body: `accountId` or `from`, plus `to`, `subject`, `html`, optional `text`. |
 | `GET` | `/admin/users` | bearer + admin | Lists users as `{ users: [{ id, username, isAdmin, createdAt }] }`. Never returns a password hash. |
 | `POST` | `/admin/users` | bearer + admin | Creates a user. Body: `username`, `password`, optional `isAdmin`. Returns 201 with the new user. |
 | `PATCH` | `/admin/users/:id` | bearer + admin | Grants or revokes admin. Body: `isAdmin` (boolean). Returns the updated user. |
@@ -67,11 +84,14 @@ Usernames are 1 to 200 characters. Passwords are 1 to 72 UTF-8 bytes, bcrypt's
 limit. Creating a user whose username already exists returns
 `409 username_taken`.
 
-`POST /mail/send` returns the Resend receipt `{ "id": "<resend id>" }`. The
-`from` address must parse as an email and its domain must equal `DOMAIN`; any
-`from` on that domain is accepted. Off-domain senders and malformed bodies are
-rejected before Resend is called. Request bodies are capped at 2 MB, and the
-`html` and `text` fields at 1,000,000 characters each.
+`POST /mail/send` returns the Resend receipt `{ "id": "<resend id>" }`. When the
+body has `accountId`, the API verifies the caller owns that account and sends
+from its address. Otherwise it uses `from`, which must parse as an email and
+have domain `DOMAIN`; if the caller already has server accounts, `from` must be
+one of them. The legacy `from` path keeps native clients working. Off-domain
+senders and malformed bodies are rejected before Resend is called. Request
+bodies are capped at 2 MB, and the `html` and `text` fields at 1,000,000
+characters each.
 
 ## Sessions
 
@@ -108,8 +128,12 @@ login response does include the non-secret `DOMAIN`.
 | 401 | `unauthorized` | Missing, invalid, or expired token; deleted user; bad credentials. |
 | 403 | `forbidden` | Authenticated but not an admin. |
 | 404 | `not_found` | Unknown route or a Resend 404. |
+| 404 | `account_not_found` | The account id is not one of the caller's. |
+| 404 | `message_not_found` | The message id is not one of the caller's. |
+| 404 | `label_not_found` | The label id is not one of the caller's. |
 | 404 | `user_not_found` | An admin route named a user id that does not exist. |
 | 409 | `username_taken` | Admin create used a username that already exists. |
+| 409 | `label_exists` | The caller already has a label with that name. |
 | 413 | `payload_too_large` | Request body exceeds 2 MB. |
 | 429 | `too_many_attempts` | Too many failed logins for one client address or one username. |
 | 429 | `rate_limited` | Resend returned 429. |
@@ -123,7 +147,7 @@ unknown or the password is wrong. Failed logins are throttled in two buckets, pe
 client address and per username (5 failures per 15 minutes each), so rotating
 addresses cannot bypass the username limit. The limiter is in-process, so a
 serverless platform running several instances throttles per instance. A shared
-limiter would need server state outside the users-only Turso boundary, so the
+limiter would need shared server state beyond the Turso stores, so the
 in-process limiter is a deliberate tradeoff for the small, trusted user set.
 
 ## Environment variables
@@ -179,10 +203,10 @@ npm run typecheck --workspace @nullinbox/web   # tsc --noEmit
 npm test --workspace @nullinbox/web            # route, store, and UI tests, offline with fakes
 ```
 
-The tests replace Turso and Resend with fakes, so they need no network and no
-secrets. Their fixture values are obvious placeholders, not real credentials.
-The live smoke tests in the deployment section exercise the real Turso database
-and the real Resend key.
+The tests replace the user store and Resend with fakes and run the mail store
+against in-memory SQLite, so they need no network and no secrets. Their fixture
+values are obvious placeholders, not real credentials. The live smoke tests in
+the deployment section exercise the real Turso database and the real Resend key.
 
 ## Manual user provisioning
 
@@ -269,18 +293,21 @@ curl -sS -X POST <origin>/api/auth/login \
 # {"token":"...","expiresAt":"...","domain":"nullinbox.fun","isAdmin":false}
 ```
 
-Then, with the returned token, call `GET /api/mail/receiving` and
-`POST /api/mail/send`. `GET /api/mail/receiving` without a token must return 401.
-A `POST /api/mail/send` with a `from` on another domain must return 400. The web
-app must set the `ni_session` cookie on login and `GET /api/session` must report
-the signed-in user.
+Then, with the returned token, call `POST /api/mail/accounts` to mint an account,
+`GET /api/mail/accounts` to list it, `POST /api/mail/sync`, and
+`POST /api/mail/send` with that `accountId`. `GET /api/mail/receiving` without a
+token must return 401. A `POST /api/mail/send` with a `from` on another domain
+must return 400. A second user must not be able to read the first user's account
+or message id. The web app must set the `ni_session` cookie on login and
+`GET /api/session` must report the signed-in user.
 
 ## Boundaries
 
-- Turso stores users only. No account assignments, no messages, no sessions.
-- Accounts and messages are device-local and are not restored by the server.
-- Every authenticated user has domain-wide mail access. This is an explicit
-  trusted-user boundary.
+- Turso stores users and the web `mail_*` tables. It stores no sessions.
+- Web accounts and messages are server-side and user-scoped. Native accounts and
+  messages stay device-local and are not restored by the server.
+- The receiving proxy is domain-wide for the native client. Stored web mail is
+  never returned to another user.
 - The server holds `RESEND_KEY`, `TURSO_TOKEN`, and `SESSION_SECRET`. None of
   them reaches a client.
 - There is no public registration and no embedded client access code. Expiring

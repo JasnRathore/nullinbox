@@ -2,7 +2,7 @@
 
 This document describes how nullinbox stores data. It covers the SQLite schema and the TypeScript types shared with the frontend.
 
-The native app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all native local storage; the frontend never touches the database directly. The web app stores the same kinds of state in browser IndexedDB; see [Web IndexedDB store](#web-indexeddb-store). Mail is fetched from the authenticated API, which proxies Resend and holds the Resend key; each client stores only what its local accounts match. The API stores users in Turso; see [User schema](#user-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
+The native app stores its data in a single local SQLite database. The database runs inside the Rust process via `rusqlite`. The Rust backend owns all native local storage; the frontend never touches the database directly. The web app stores accounts, messages, read state, labels and delete tombstones in Turso through the authenticated API, scoped to the signed-in user; the browser keeps only device settings in IndexedDB. Mail is fetched from the authenticated API, which proxies Resend and holds the Resend key. The API stores users and web mail in Turso; see [User schema](#user-schema) and [Server mail schema](#server-mail-schema). For the module layout and the polling loop, see [ARCHITECTURE.md](ARCHITECTURE.md). Return to the [project overview](../README.md).
 
 ## SQLite schema
 
@@ -179,30 +179,123 @@ Optional fields never invalidate the message. A malformed optional value is stor
 
 ## Storage notes
 
-- Bodies: `body_text` holds the plain-text body. `body_html` holds the sanitized HTML body, sanitized with the `ammonia` crate in `mail.rs` before the insert. Kept tags: `p`, `br`, `hr`, `ul`, `ol`, `li`, `h1` through `h6`, `strong`, `b`, `em`, `i`, `s`, `del`, `blockquote`, `pre`, `code`, `a`, `table`, `thead`, `tbody`, `tr`, `th`, `td`. Kept attributes: `a` keeps `href` and `rel` and always gets `rel="noopener noreferrer"`; `th` and `td` keep `colspan` and `rowspan`. Allowed URL schemes: `http`, `https`, `mailto`. Stripped: `script`, `style`, `iframe`, `object`, `embed`, `form`, `img`, `picture`, `source`, `svg`, all event-handler attributes, and all inline `style` attributes. Remote images are blocked by removing image elements and rejecting `src`, `srcset`, `poster`, and CSS `url()`. Malformed HTML is repaired by the parser before sanitizing. Plain text is shown as fallback.
+- Bodies: `body_text` holds the plain-text body. On native, `body_html` is sanitized with the `ammonia` crate in `mail.rs` before the insert. The web server stores the received HTML as-is and the browser sanitizes it at render time. Kept tags: `p`, `br`, `hr`, `ul`, `ol`, `li`, `h1` through `h6`, `strong`, `b`, `em`, `i`, `s`, `del`, `blockquote`, `pre`, `code`, `a`, `table`, `thead`, `tbody`, `tr`, `th`, `td`. Kept attributes: `a` keeps `href` and `rel` and always gets `rel="noopener noreferrer"`; `th` and `td` keep `colspan` and `rowspan`. Allowed URL schemes: `http`, `https`, `mailto`. Stripped: `script`, `style`, `iframe`, `object`, `embed`, `form`, `img`, `picture`, `source`, `svg`, all event-handler attributes, and all inline `style` attributes. Remote images are blocked by removing image elements and rejecting `src`, `srcset`, `poster`, and CSS `url()`. Malformed HTML is repaired by the parser before sanitizing. Plain text is shown as fallback.
 - Attachments: v1 stores metadata only including the Resend attachment id (`resend_attachment_id`, `filename`, `content_type`, `content_disposition`, `content_id`, `size`). There is no download and no preview. Raw attachment bytes stay out of the app.
 - Timestamps: `created_at`, `received_at`, and `applied_at` are stored as ISO 8601 UTC strings in the format `YYYY-MM-DDTHH:MM:SS.sssZ`.
 - Read state: `is_read` defaults to 0, so a stored message starts unread. Opening a message sets it to 1.
 
-## Web IndexedDB store
+## Web storage
 
-The web app has no SQLite. It stores the same local state in IndexedDB, with one object store per SQLite table. The field names match the frontend types, not the SQL column names.
+The web app no longer keeps mail in IndexedDB. Accounts, messages, attachments, read state, labels, label assignments and delete tombstones live in the Turso tables described in [Server mail schema](#server-mail-schema). Every request carries the session cookie or bearer token, and every query filters through `mail_accounts.user_id`.
+
+IndexedDB keeps two device settings only:
 
 | Store | Key | Fields |
 | --- | --- | --- |
 | `config` | `key` | `key`, `value` |
-| `accounts` | `id` | `id`, `address`, `name`, `createdAt` |
-| `messages` | `id` | `id`, `accountId`, `resendEmailId`, `fromAddress`, `toAddress`, `recipients`, `cc`, `bcc`, `subject`, `bodyText`, `bodyHtml`, `messageId`, `headers`, `receivedAt`, `isRead` |
-| `attachments` | `id` | `id`, `messageId`, `filename`, `contentType`, `contentDisposition`, `contentId`, `size` |
-| `deletedMessages` | `resendEmailId` | `resendEmailId`, `deletedAt` |
 
-The `messages` store has an index on `accountId` and an index on `receivedAt` for newest-first listing. The unique `resendEmailId` makes a poll insert idempotent. A delete removes the message row and writes a tombstone in one transaction.
+The keys are `domain` (learned on login, used for display) and `theme`. A browser that clears site data loses the theme preference but not its mail.
 
-The web client applies the same foreign-mail rule as the native app. It lowercases and trims each recipient, matches against its own addresses, assigns the message to the first matching account, and drops everything else. It sanitizes `bodyHtml` before rendering, because the browser receives untrusted HTML and cannot reuse the Rust `ammonia` pass.
+The server applies the foreign-mail rule when it ingests mail: it lowercases and trims each recipient, matches against the signed-in user's accounts only, assigns the message to the first matching account, and drops everything else. The browser receives only messages from its own user's accounts.
+
+HTML sanitization happens when the browser renders a message, because the body is untrusted at the boundary. The native app keeps sanitizing in Rust with `ammonia`.
+
+## Server mail schema
+
+These tables hold the web app's mail. They are separate from the native SQLite tables above, which stay device-local.
+
+```sql
+CREATE TABLE mail_accounts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL,
+  address    TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE UNIQUE INDEX mail_accounts_address ON mail_accounts(address);
+CREATE INDEX mail_accounts_user ON mail_accounts(user_id);
+
+CREATE TABLE mail_messages (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id      INTEGER NOT NULL REFERENCES mail_accounts(id),
+  resend_email_id TEXT NOT NULL,
+  from_address    TEXT NOT NULL,
+  to_address      TEXT NOT NULL,
+  recipients      TEXT NOT NULL DEFAULT '[]',
+  cc              TEXT, bcc TEXT, subject TEXT, body_text TEXT, body_html TEXT,
+  message_id      TEXT, headers TEXT,
+  received_at     TEXT NOT NULL,
+  is_read         INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX mail_messages_account_resend
+  ON mail_messages(account_id, resend_email_id);
+CREATE INDEX mail_messages_account_received
+  ON mail_messages(account_id, received_at DESC);
+
+CREATE TABLE mail_attachments (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  resend_attachment_id TEXT NOT NULL,
+  message_id           INTEGER NOT NULL REFERENCES mail_messages(id),
+  filename             TEXT NOT NULL,
+  content_type TEXT, content_disposition TEXT, content_id TEXT, size INTEGER
+);
+CREATE INDEX mail_attachments_message ON mail_attachments(message_id);
+
+CREATE TABLE mail_deleted_messages (
+  account_id      INTEGER NOT NULL,
+  resend_email_id TEXT NOT NULL,
+  deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (account_id, resend_email_id)
+);
+
+CREATE TABLE mail_labels (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL,
+  name       TEXT NOT NULL,
+  color      TEXT NOT NULL DEFAULT 'grey',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE UNIQUE INDEX mail_labels_user_name
+  ON mail_labels(user_id, name COLLATE NOCASE);
+
+CREATE TABLE mail_message_labels (
+  message_id INTEGER NOT NULL REFERENCES mail_messages(id),
+  label_id   INTEGER NOT NULL REFERENCES mail_labels(id),
+  PRIMARY KEY (message_id, label_id)
+);
+
+CREATE TABLE mail_user_state (
+  user_id       INTEGER PRIMARY KEY,
+  labels_seeded INTEGER NOT NULL DEFAULT 0
+);
+```
+
+- `mail_accounts` is unique on `address` across the domain. A minted address belongs to exactly one user.
+- `mail_messages` is unique on `(account_id, resend_email_id)`, not on the provider id alone. One received email can name recipients owned by different users; each user gets their own copy.
+- `mail_deleted_messages` is a per-account tombstone. Deleting a message removes its rows and writes the tombstone in one batch; the sync never reimports a tombstoned id.
+- `mail_labels` is scoped by `user_id`. The same name may exist for two users. `name` is unique per user, case-insensitively.
+- `mail_message_labels` joins a message to a label. Both sides are checked against the signed-in user before the row is written.
+- `mail_user_state.labels_seeded` makes starter-label seeding a once-per-user operation, so deleting every label does not resurrect the defaults.
+
+Starter labels, seeded on the first account or the first label read: `Clients` (purple), `Receipts` (blue), `Newsletters` (green), `Personal` (yellow). Colours are `purple`, `blue`, `green`, `yellow`, `pink`, `grey`.
+
+The web API exposes these through `/api/mail/accounts`, `/api/mail/accounts/:id/messages`, `/api/mail/messages/:id`, `/api/mail/messages/:id/labels`, `/api/mail/labels`, `/api/mail/sync` and `/api/mail/send`. Every read and write is scoped by the authenticated user id; an id owned by someone else behaves as not found.
+
+`/api/mail/send` prefers an `accountId` the user owns. A legacy native client that still sends `from` is accepted while the user has no server-side accounts; once the user has server accounts, `from` must be one of them.
+
+### Relationship to native local storage
+
+The native local `accounts`, `messages`, `attachments`, and `deleted_messages` tables remain unchanged. The web mail tables do not sync to the native app, and the native app's local accounts are not visible to the web app. The `MailClient` seam keeps the UI shared.
+
+Different devices or browsers mint different addresses because web minting is server-side per user, while native minting stays local. Web addresses are unique across the domain. Native addresses are filtered against the domain-wide provider list on the device.
+
+Native session tokens stay in the operating system credential store. The web session token stays in an httpOnly cookie. Neither goes into the mail store. The mail domain returned by login is not secret. Each client stores it in local config so account display and native minting can use it.
+
+Web mail is recoverable while its Turso rows exist: clearing site data or switching browsers keeps accounts, messages, labels, and read state.
 
 ## User schema
 
-The native and web clients use the local stores above. The API in `apps/web` adds one Turso table for manually provisioned users.
+The native client uses the local SQLite tables above. The web client keeps only device settings in IndexedDB; its mail lives in the `mail_*` Turso tables above. The API in `apps/web` also has one Turso table for manually provisioned users.
 
 ```sql
 CREATE TABLE users (
@@ -231,13 +324,3 @@ created before the admin flag existed; existing rows default to 0.
 - The API verifies the token signature and expiry on every request. It also checks that the user ID still exists in `users`.
 - Deleting a user revokes access on the next request. Password changes do not invalidate existing tokens before they expire.
 - Turso has no `sessions` table. Logout deletes the client token without changing Turso.
-
-### Relationship to local storage
-
-The local `accounts`, `messages`, `attachments`, and `deleted_messages` tables remain unchanged. The web IndexedDB stores mirror them. Account IDs and addresses are local to each device or browser. The API does not copy them into Turso or restore them on another device.
-
-Different devices or browsers can mint the same local account ID for different addresses because those IDs have no server-wide meaning. Address uniqueness is also local. Each client continues to filter domain-wide received mail against its own accounts.
-
-Native session tokens stay in the operating system credential store. The web session token stays in an httpOnly cookie. Neither goes into the mail store. The mail domain returned by login is not secret. Each client stores it in local config so account minting can use it.
-
-Neither accounts nor messages have a server-side recovery path. Restoring them requires the original local database or browser store. Message reimport also depends on Resend's remaining retention window and the addresses present on that device.

@@ -15,4 +15,5 @@ export * from "./components/reading-view";
 export * from "./components/theme-toggle";
 
 export * from "./lib/icons";
+export * from "./lib/labels";
 export * from "./lib/utils";

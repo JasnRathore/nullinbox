@@ -1,6 +1,6 @@
 # nullinbox architecture
 
-nullinbox is a native and web email client that talks to an authenticated API for every piece of mail plumbing. The native app is a Tauri 2 application (a Rust backend plus a React webview) that stores accounts, messages, attachments, read state, and deletion tombstones in local SQLite, and keeps only a signed session token in the operating system credential store. The web app is a Next.js application that stores the same kinds of state in IndexedDB and keeps its session in an httpOnly cookie. Both render the shared components in `@nullinbox/ui`. The API, deployed on Vercel with a Turso user store, holds the Resend key and is the only component that calls Resend.
+nullinbox is a native and web email client that talks to an authenticated API for every piece of mail plumbing. The native app is a Tauri 2 application (a Rust backend plus a React webview) that stores accounts, messages, attachments, read state, and deletion tombstones in local SQLite, and keeps only a signed session token in the operating system credential store. The web app is a Next.js application that stores accounts, messages, read state, labels, and deletion tombstones in Turso through the API, scoped to the signed-in user, and keeps only its session in an httpOnly cookie plus `domain` and `theme` in IndexedDB. Both render the shared components in `@nullinbox/ui`. The API, deployed on Vercel with a Turso store for users and web mail, holds the Resend key and is the only component that calls Resend.
 
 There is no client Resend key and no direct Resend network path. Every client logs in against the API and sends and receives mail through it. The web app and API live at `https://mail.nullinbox.fun`. The mail domain stays `nullinbox.fun`. See [SERVER.md](./SERVER.md) for the service and [WEB_PLATFORM.md](./WEB_PLATFORM.md) for the web platform plan.
 
@@ -19,7 +19,8 @@ One process runs the client. The Rust backend and the React frontend live in the
 The web app runs in a browser. It renders the same components as the native app and reaches the API over HTTPS on its own origin `https://mail.nullinbox.fun`.
 
 - Next.js serves the UI and implements the API with route handlers under `app/api`. See [WEB_PLATFORM.md](./WEB_PLATFORM.md).
-- The browser keeps accounts, messages, attachments, read state, and deletion tombstones in IndexedDB. It mints addresses locally, filters domain-wide received mail against its own accounts, and drops the rest.
+- The server mints accounts and stores messages, attachments, read state, labels, and deletion tombstones in Turso. Every row is scoped by `mail_accounts.user_id`.
+- Sync runs server-side. The API matches inbound recipients against the signed-in user's accounts, stores the first match, and drops everything else. The browser keeps only `domain` and `theme` in IndexedDB.
 - The web app logs in through `POST /api/session`. The session route calls the same login handler as `POST /api/auth/login`, sets the token in an httpOnly `ni_session` cookie, and returns the auth status without the token. The web JavaScript never reads the token.
 - The protected route handlers accept either `Authorization: Bearer <token>` or the `ni_session` cookie. Native clients use bearer tokens. The web app uses the cookie.
 - The web app polls every 30 seconds while a session exists and the document is visible. It does not poll after the tab closes.
@@ -28,7 +29,7 @@ The web app runs in a browser. It renders the same components as the native app 
 
 The UI is shared. `@nullinbox/client` owns the domain types, the `MailClient` interface, its React provider and hook, and the theme provider. `@nullinbox/ui` owns the shadcn primitives, the app components, the icons, and the Tailwind theme CSS.
 
-The `MailClient` interface is the seam. The native app provides an adapter over Tauri `invoke` and `listen`. The web app provides an adapter over `fetch` and IndexedDB. A component reads data only through `useMailClient()`. No shared component imports `@tauri-apps/api`. See [WEB_PLATFORM.md](./WEB_PLATFORM.md) for the interface and the provider order.
+The `MailClient` interface is the seam. The native app provides an adapter over Tauri `invoke` and `listen`. The web app provides an adapter over `fetch` and the authenticated mail API. A component reads data only through `useMailClient()`. No shared component imports `@tauri-apps/api`. Label methods are optional on the interface, so the native adapter compiles without a Rust change and the UI hides labels where they are unsupported. See [WEB_PLATFORM.md](./WEB_PLATFORM.md) for the interface and the provider order.
 
 ## Module layout
 
@@ -240,16 +241,17 @@ Every client is built against the authenticated API in `apps/web`. The route han
 
 | Component | Responsibility |
 | --- | --- |
-| Desktop, Android, and web clients | Authenticate the user, create local accounts, store local messages, and render mail. |
+| Desktop and Android clients | Authenticate the user, mint accounts locally, store local messages, and render mail. |
+| Web client | Authenticate the user, render server-owned accounts and mail, and keep `domain` and `theme` locally. |
 | `@nullinbox/ui` | Render the shared React components in the native and web apps. |
 | Next.js on Vercel | Serve the web UI and run the API route handlers. |
-| API route handlers (`apps/web/app/api`) | Authenticate users and proxy Resend requests. |
-| Turso | Store manually provisioned users. |
+| API route handlers (`apps/web/app/api`) | Authenticate users, scope mail reads and writes to the caller, and proxy Resend. |
+| Turso | Store manually provisioned users and the web `mail_*` tables. |
 | Local SQLite | Store accounts, messages, attachments, read state, and deletion tombstones on each native device. |
-| IndexedDB | Store the same local state in each web browser. |
+| IndexedDB | Store `domain` and `theme` in each web browser. |
 | Resend | Send and receive mail through requests made only by the API. |
 
-The API has no account registry and no message store. Every device and browser keeps its own account addresses and mail state.
+The native app keeps its own local account registry and message store. The API owns the web account registry and mail store, and every query is scoped to the signed-in user.
 
 ### Authentication flow
 
@@ -270,15 +272,25 @@ The Next.js app serves these routes under `/api`. The native client uses the bas
 | `POST /api/auth/login` | Verify a username and password, then return a signed session token, expiry, and mail domain. |
 | `GET /api/mail/receiving` | Proxy one cursor-paginated page of received mail from Resend. |
 | `GET /api/mail/receiving/:id` | Proxy one received message from Resend. |
-| `POST /api/mail/send` | Validate the addresses and body, then send through Resend. |
+| `POST /api/mail/sync` | Pull provider pages, match recipients to the caller's accounts, and store new messages. |
+| `GET`/`POST /api/mail/accounts` | List the caller's accounts or mint a new one. |
+| `DELETE /api/mail/accounts/:id` | Delete one of the caller's accounts and its mail. |
+| `GET /api/mail/accounts/:id/messages` | List the caller's messages for one account. |
+| `GET`/`PATCH`/`DELETE /api/mail/messages/:id` | Read a message, set its read state, or delete it. |
+| `POST`/`DELETE /api/mail/messages/:id/labels` | Add or remove a label on a message. |
+| `GET`/`POST /api/mail/labels` | List or create the caller's labels. |
+| `DELETE /api/mail/labels/:id` | Delete one of the caller's labels. |
+| `POST /api/mail/send` | Validate the addresses and body, verify account ownership, then send through Resend. |
 
-The receiving endpoints return domain-wide results to every authenticated user. Each client applies its existing local account filter before storing and displaying messages.
+The mail routes are user-scoped. Every id is joined through `mail_accounts.user_id`, so a message, account, or label owned by another user behaves as not found. The proxy routes remain for the native client, which still filters domain-wide mail locally.
 
-The send endpoint accepts `from`, `to`, `subject`, `html`, and optional `text`. The API parses `from` and requires its domain to equal `DOMAIN`. Any authenticated user can send from any address on that domain. The API does not accept a user ID or local account ID.
+The send endpoint accepts `accountId` or `from`, plus `to`, `subject`, `html`, and optional `text`. When `accountId` is present the API verifies the caller owns it and uses its address. When only `from` is present, the address must equal `DOMAIN`, and it must be one of the caller's server accounts if any exist; the legacy path keeps native clients working while they have no server-side accounts.
 
 ### Client integration
 
-Local account creation, message storage, and the polling lifecycle live in each client. Login supplies the non-secret mail domain that local account minting requires. The network adapter talks to the authenticated API rather than to Resend. Account creation and deletion remain local operations and do not call the API.
+Native account creation, message storage, and the polling lifecycle stay in the Rust process. Login supplies the non-secret mail domain that native minting requires, and the native network adapter talks to the authenticated API rather than to Resend.
+
+The web client creates, deletes, and reads accounts through `/api/mail`. Login supplies the domain for display; account minting happens on the server. Sync runs through `/api/mail/sync`, and the web client reloads the affected list when the sync reports new mail.
 
 The native client binary contains the public API base. The web bundle contains no secret. Neither contains a Resend key, Turso credential, session-signing secret, shared application token, or generated build code.
 
@@ -306,17 +318,18 @@ These variables are server-only. They must not use public environment-variable p
 - Verify the session signature and expiry on every request.
 - Check that the session user still exists in Turso on every request.
 - Validate the `from` domain and all request bodies at the API boundary.
-- Treat every authenticated user as trusted with domain-wide mail access.
+- Scope every web mail query to the signed-in user through `mail_accounts.user_id`.
+- Treat the provider receiving list as domain-wide input and filter it to the caller's accounts before storing.
 
 CORS, user-agent checks, custom headers, and embedded build codes are not authorization mechanisms. A client code transmitted with each request would be extractable and replayable. The design therefore uses expiring signed sessions instead.
 
-This service authenticates users but does not isolate their mail. Without account assignments, the API cannot determine which addresses belong to a user. Local filtering controls what each installation displays. It does not prevent an authenticated user from calling the API for other domain-wide mail.
+The web mail routes isolate users. Every account, message, label, and label assignment is checked against the caller before it is read or written; an id owned by another user behaves as not found. The proxy receiving routes remain domain-wide for the native client, which filters locally, but they do not expose another user's stored web mail.
 
 ### Persistence limits
 
-User records persist in Turso. Email accounts do not persist on the server. Reinstalling the app or changing devices loses local accounts unless the user restores the local database separately. There is no server-side account or message recovery.
+User records and web mail persist in Turso. Clearing browser site data or switching browsers keeps web accounts, messages, labels, read state, and tombstones. Native accounts and messages stay device-local; reinstalling the native app or changing devices loses them unless the user restores the local database separately. There is no native account or message recovery, and the two stores do not synchronize.
 
-Messages remain device-local. A new device can import only messages still available through Resend and matching its newly created local accounts. Read state, message deletion, and deletion tombstones do not synchronize between devices.
+A native device can reimport only messages still available through Resend and matching its local accounts. Native read state, message deletion, and deletion tombstones do not synchronize between devices.
 
 ## One owner per state
 

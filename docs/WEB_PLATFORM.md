@@ -13,7 +13,7 @@ The smallest change that meets the goal:
 - Implement the API with Next.js route handlers in `apps/web`.
 - Extract the current React UI into a shared package. Keep the native and web apps as thin runtimes that provide data through one interface.
 - Move the deployed origin to `mail.nullinbox.fun`. Leave the mail domain alone.
-- Give the web app a local browser store that mirrors the device-local native model.
+- Give the web app a server-side, per-user mail store while the native app keeps its device-local model.
 
 ## Scope
 
@@ -21,17 +21,18 @@ In scope:
 
 - A Next.js app in `apps/web` that serves the web UI and implements the API with route handlers under `app/api`.
 - A shared component package `@nullinbox/ui` and a shared contract package `@nullinbox/client`.
-- A web client adapter backed by IndexedDB.
+- A web client adapter backed by the authenticated mail API.
+- Server-side, per-user storage of web accounts, messages, read state, labels, and delete tombstones in Turso.
 - An httpOnly cookie session for the web app. Native clients keep bearer tokens.
 - Domain and deployment changes for `mail.nullinbox.fun`.
 - Documentation updates.
 
 Out of scope for this change:
 
-- Server-side storage of accounts, messages, read state, or tombstones.
-- Cross-device sync and account recovery.
+- Cross-device sync between the native app and the web mail store, and account recovery for native devices.
 - Web push notifications and background sync after the tab closes.
 - Moving the Rust backend out of the Tauri app.
+- Native label support. The native adapter keeps compiling because the label methods are optional.
 
 
 ## Decisions
@@ -60,13 +61,13 @@ Two local packages live under `packages/` in an npm workspace.
 
 `@nullinbox/ui` owns the shadcn primitives, the app components, the icon re-exports, the class-name helper, and the Tailwind theme CSS. It reads data only through `useMailClient()` and `useTheme()`. It has no `@tauri-apps` import.
 
-Why: a UI fix must land once. The `MailClient` interface is the seam between presentation and runtime. The native app provides an adapter over Tauri `invoke` and `listen`. The web app provides an adapter over `fetch` and IndexedDB. The components do not know which one they run on.
+Why: a UI fix must land once. The `MailClient` interface is the seam between presentation and runtime. The native app provides an adapter over Tauri `invoke` and `listen`. The web app provides an adapter over `fetch` and the authenticated mail API. The components do not know which one they run on.
 
-### 25. Web storage: browser-local IndexedDB
+### 25. Web storage: browser-local IndexedDB (superseded by 29)
 
-The web client stores accounts, messages, attachments, read state, and deletion tombstones in IndexedDB. It mints addresses locally from the login domain, and it filters domain-wide received mail against its own accounts. This mirrors the native device-local model.
+The original web client stored accounts, messages, attachments, read state, and deletion tombstones in IndexedDB, minted addresses locally, and filtered domain-wide received mail in the browser. That matched the native device-local model.
 
-Why: Turso stores users only. A server-side mail store would add account ownership, message tables, read state, tombstones, migration, and a multi-tenant privacy boundary. That is a larger product change than adding a web surface. The cost is that clearing site data loses local addresses and mail, the same way reinstalling the desktop app does. Server-side sync is future work.
+This decision is superseded by [29](#29-web-mail-storage-server-side-per-user-turso). The browser now keeps only the mail domain and theme; mail lives on the server, scoped to the signed-in user.
 
 ### 26. Web session: httpOnly cookie bridge
 
@@ -76,7 +77,7 @@ Why: browser JavaScript never needs to read the session token. An httpOnly cooki
 
 ### 27. Web polling: a foreground timer
 
-The web client polls `GET /api/mail/receiving` every 30 seconds while a session exists and the document is visible. `pollNow` runs the same cycle on demand. Polls are single-flight. Events are delivered through an in-process emitter. The native app keeps its Rust poll loop.
+The web client polls `POST /api/mail/sync` every 30 seconds while a session exists and the document is visible. `pollNow` runs the same cycle on demand. Polls are single-flight. Events are delivered through an in-process emitter. The native app keeps its Rust poll loop.
 
 Why: a browser tab cannot run a durable background task without a service worker and push infrastructure. A foreground timer matches the web app's lifetime. The tradeoff is that mail arrives only while the tab is open. The native app remains the way to get mail while the app is closed.
 
@@ -89,6 +90,14 @@ The work runs in three phases.
 3. Contract. Delete the legacy Hono package, its Vercel entry, and the old direct Tauri imports once no caller remains.
 
 Why: the shared package changes touch every component. The sequence keeps each step verifiable and removes the old surface in the same wave as the last caller moves.
+
+### 29. Web mail storage: server-side, per-user Turso
+
+The web app's accounts, messages, attachments, read state, labels, label assignments, and delete tombstones live in Turso tables prefixed `mail_`. Every row is reached through `mail_accounts.user_id`, and every read and write is scoped to the signed-in user. The browser keeps only `domain` and `theme` in IndexedDB.
+
+Web account minting and the foreign-mail filter move to the server. The sync endpoint pulls the domain-wide provider list, matches recipients against the caller's accounts, stores the first match, and drops everything else. The API stores one copy per `(account_id, resend_email_id)`, so two users who own different recipient addresses can each receive the same inbound email without sharing a row.
+
+Why: a browser store made mail vanish with site data and gave the server no ownership boundary. Server-side mail keeps accounts and labels across devices and makes "this is my mail" enforceable in SQL rather than in client-side filtering. The cost is a multi-tenant privacy boundary and a sync path on the server. Native storage is deliberately unchanged in this pass; the `MailClient` seam keeps the UI shared, and the label methods are optional so the native adapter still compiles.
 
 ## Target architecture
 
@@ -107,7 +116,7 @@ flowchart LR
   subgraph Web
     Browser[Browser]
     NextUI[Next.js UI using @nullinbox/ui]
-    WebStore[(IndexedDB)]
+    WebStore[(IndexedDB: domain, theme)]
     Browser --> NextUI
     NextUI --> WebStore
   end
@@ -119,7 +128,7 @@ flowchart LR
   end
 
   subgraph Data
-    Turso[(Turso users)]
+    Turso[(Turso: users + web mail)]
     Resend[Resend]
   end
 
@@ -154,8 +163,8 @@ nullinbox/
     web/                  @nullinbox/web
       app/                Next.js App Router pages
       app/api/            one route handler per endpoint
-      src/lib/server/     environment, Turso, Resend, password, token modules
-      src/lib/web-client/ IndexedDB store and web MailClient
+      src/lib/server/     environment, Turso stores, Resend, password, token modules
+      src/lib/web-client/ device-settings store and web MailClient
       test/server/        route and unit tests
 ```
 
@@ -188,6 +197,10 @@ export interface MailClient {
     html: string,
     text?: string,
   ): Promise<SendReceipt>;
+  listLabels?(): Promise<Label[]>;
+  createLabel?(name: string, color: LabelColor): Promise<Label>;
+  deleteLabel?(id: number): Promise<void>;
+  setMessageLabel?(messageId: number, labelId: number, on: boolean): Promise<void>;
   adminListUsers(): Promise<AdminUser[]>;
   adminCreateUser(username: string, password: string, isAdmin: boolean): Promise<AdminUser>;
   adminSetAdmin(id: number, isAdmin: boolean): Promise<AdminUser>;
@@ -199,6 +212,8 @@ export interface MailClient {
 ```
 
 A failed call rejects with `CmdError`, which keeps the `{ code, message }` shape the UI already branches on. The interface is the only place the UI learns where data comes from.
+
+The label methods are optional. The web adapter implements them over the label and message-label API routes. The native adapter does not, and the shared UI hides label controls when `listLabels` is absent. `MessageSummary.labelIds` is optional for the same reason; callers read `message.labelIds ?? []`.
 
 The provider order in both apps is `MailClientProvider`, then `ThemeProvider`, then the app shell.
 
@@ -231,15 +246,19 @@ sequenceDiagram
   participant W as Web UI
   participant N as Next API route
   participant R as Resend
+  participant T as Turso
   loop every 30 s while visible
-    W->>N: GET /api/mail/receiving?limit=100&after=cursor
-    N->>R: list received mail
+    W->>N: POST /api/mail/sync
+    N->>R: list received mail pages
     R-->>N: page
-    N-->>W: page
-    W->>W: filter against local accounts, store new messages
+    N->>T: match recipients to the caller's accounts, store new messages
+    N-->>W: newMessages, accountIds
   end
+  W->>W: reload affected lists
   W-->>W: emit mail-refresh
 ```
+
+The sync endpoint holds the tenant boundary. It only matches recipients against the caller's `mail_accounts`, only stores the first match, and skips ids already stored or tombstoned. A provider id that belongs to another user is never returned.
 
 ### Web send
 
@@ -248,10 +267,13 @@ sequenceDiagram
   participant U as User
   participant W as Web UI
   participant N as Next API route
+  participant T as Turso
   participant R as Resend
   U->>W: compose and send
-  W->>N: POST /api/mail/send
-  N->>R: send from minted address
+  W->>N: POST /api/mail/send with accountId
+  N->>T: verify the account belongs to the caller
+  T-->>N: account address
+  N->>R: send from that address
   R-->>N: receipt id
   N-->>W: receipt id
   W-->>U: sent confirmation
@@ -263,17 +285,13 @@ The native path does not change except for the base URL. Rust appends `/auth/log
 
 ## Web storage model
 
-The browser store mirrors the SQLite schema in [DATA_MODEL.md](./DATA_MODEL.md). IndexedDB object stores:
+Accounts, messages, attachments, read state, labels, label assignments, and delete tombstones live in Turso, in the `mail_*` tables in [DATA_MODEL.md](./DATA_MODEL.md#server-mail-schema). The browser store holds only device settings:
 
-- `config`: `domain`, `theme`, `is_admin`.
-- `accounts`: `id`, `address`, `name`, `createdAt`.
-- `messages`: `id`, `accountId`, `resendEmailId`, `fromAddress`, `toAddress`, `recipients`, `cc`, `bcc`, `subject`, `bodyText`, `bodyHtml`, `messageId`, `headers`, `receivedAt`, `isRead`.
-- `attachments`: `id`, `messageId`, `filename`, `contentType`, `contentDisposition`, `contentId`, `size`.
-- `deletedMessages`: `resendEmailId`, `deletedAt`.
+- `config`: `domain` and `theme`.
 
-The web client applies the same foreign-mail rule as the native app. It lowercases and trims each recipient, matches against its own addresses, assigns the message to the first matching account, and drops everything else.
+The server applies the foreign-mail rule at ingest. It lowercases and trims each recipient, matches against the signed-in user's accounts, assigns the message to the first matching account, and drops everything else. The browser never receives another user's messages.
 
-HTML sanitization stays a server and native responsibility. The web app treats `bodyHtml` as untrusted at the boundary and sanitizes it before rendering with a browser sanitizer. The native app keeps sanitizing in Rust with `ammonia`.
+HTML sanitization stays a client rendering responsibility. The web app treats `bodyHtml` as untrusted at the boundary and sanitizes it before rendering with a browser sanitizer. The native app keeps sanitizing in Rust with `ammonia`.
 
 ## Domain and deployment changes
 
@@ -315,7 +333,7 @@ Phase 1, expand:
 Phase 2, migrate:
 
 - Web session cookie bridge.
-- IndexedDB store and web `MailClient`.
+- Web `MailClient`, later backed by server-side mail storage.
 - Web UI on the shared components.
 - Native API base and override rename.
 
@@ -347,6 +365,8 @@ The Linear project `nullinbox` holds these tickets and their blocking edges.
 
 JAS-105 and JAS-110 were completed with a pivot. The API started as a Hono app mounted at `/api`. It is now a set of native Next.js route handlers under `apps/web/app/api`, and the Hono package is gone. The shared server modules live in `apps/web/src/lib/server`.
 
+JAS-108's browser mail store was later replaced by server-side, per-user mail storage (decision 29). IndexedDB now keeps only `domain` and `theme`; accounts, messages, labels, read state, and tombstones live in Turso. The web `MailClient` calls the `/api/mail` routes instead of Resend directly.
+
 ## Verification
 
 Each ticket carries its own check. The checks that do not need a deployment:
@@ -356,7 +376,7 @@ Each ticket carries its own check. The checks that do not need a deployment:
 - `cargo test` passes in `src-tauri`.
 - `npm test --workspace server` passes the route and unit tests.
 - `npm run build --workspace @nullinbox/web` passes the Next production build.
-- Unit tests cover the IndexedDB store, address minting, the foreign-mail filter, poll idempotency, and tombstones.
+- Unit tests cover server mail storage against in-memory SQLite, per-user isolation, sync idempotency, tombstones, label CRUD, scoped sending, address minting, and the web adapter.
 - A component smoke test with Testing Library and jsdom covers web login, add account, and the empty mail list against a fake `MailClient`.
 
 The checks that need the new deployment and are the stop point:
@@ -370,7 +390,9 @@ The checks that need the new deployment and are the stop point:
 
 ## Risks and tradeoffs
 
-- Browser-local mail is lost when site data is cleared. This matches the native reinstall behavior. Server-side sync is future work.
+- Web mail now survives clearing site data, but it is a separate store from native mail. Moving a native device's accounts to the server and syncing the two stores is future work.
+- Every web mail query crosses the authenticated, user-scoped API; a missing ownership check would leak mail across users. The store filters through `mail_accounts.user_id`, and the route tests cover cross-user reads, deletes, and label writes.
+- The server sync matches recipients against one user's accounts at a time. Inbound mail addressed to two users is stored once per user, keyed by `(account_id, resend_email_id)`.
 - The web app polls only while the tab is open. The native app remains the background client.
 - The API route handlers need the Node.js runtime because they use `bcryptjs`, Turso, and the Resend fetch path.
 - Two implementations of the account logic exist, Rust for native and TypeScript for web. The `MailClient` interface keeps the UI shared. A shared word list and minting test keep the two implementations aligned.
